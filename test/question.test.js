@@ -113,3 +113,43 @@ test('an unanswerable menu is still a question (so Approve is never offered for 
   assert.ok(q);
   assert.notEqual(q.unsupported, '');
 });
+
+test('a permission menu offers its other "Yes…" rows beside Approve; questions and plan approvals offer none', async () => {
+  const { approveOptions } = await import('../lib/choices.js');
+  assert.deepEqual(approveOptions(detectPrompt(screen('claude-approval'))),
+    [{ index: 1, label: "Yes, and don't ask again for rm commands in /Users/you/projects/example" }]);
+  assert.deepEqual(approveOptions(detectPrompt(screen('codex-approval'))).map((o) => o.index), [1]);
+  assert.deepEqual(approveOptions(detectPrompt(screen('claude-trust'))), []); // its only Yes is Approve itself
+  for (const name of ['claude-single', 'claude-plan-approval', 'codex-numbered']) assert.deepEqual(approveOptions(detectPrompt(screen(name))), []);
+  assert.deepEqual(approveOptions(detectPrompt(yesQuestion())), []);
+  assert.deepEqual(approveOptions(null), []);
+});
+
+test('approveYes: the row Approve presses, in the menu\'s own words', async () => {
+  const { approveYes } = await import('../lib/choices.js');
+  assert.equal(approveYes(detectPrompt(screen('claude-approval'))), 'Yes');
+  assert.equal(approveYes(detectPrompt(screen('codex-approval'))), 'Yes, proceed (y)');
+  assert.equal(approveYes(null), '');
+  assert.equal(approveYes(detectPrompt(screen('claude-single'))), '');
+});
+
+test('a way to say yes is shown as the whole row: text after a double space and wrapped lines are kept', async () => {
+  const { approveOptions, approveYes } = await import('../lib/choices.js');
+  const row = "   2. Yes, and don't ask again for rm commands in /Users/you/projects/example";
+  const wide = detectPrompt(screen('claude-approval').replace(row, "   2. Yes, and don't ask again for rm commands  in every folder"));
+  assert.deepEqual(approveOptions(wide), [{ index: 1, label: "Yes, and don't ask again for rm commands in every folder" }]);
+  const wrapped = detectPrompt(screen('claude-approval').replace(row, "   2. Yes, and don't ask again for rm commands in\n      /Users/you/projects/example and its subfolders"));
+  assert.deepEqual(approveOptions(wrapped),
+    [{ index: 1, label: "Yes, and don't ask again for rm commands in /Users/you/projects/example and its subfolders" }]);
+  assert.equal(approveYes(wrapped), 'Yes');
+  assert.equal(wrapped.options.length, 3); // the wrapped line is not a row of its own
+});
+
+test('a wrapped row that continues with footer-like words stays one row, and the rows after it are kept', async () => {
+  const { approveOptions } = await import('../lib/choices.js');
+  const row = "   2. Yes, and don't ask again for rm commands in /Users/you/projects/example";
+  const p = detectPrompt(screen('claude-approval').replace(row, "   2. Yes, and don't ask again for commands where you\n      press enter to run rm in any folder"));
+  assert.deepEqual(approveOptions(p), [{ index: 1, label: "Yes, and don't ask again for commands where you press enter to run rm in any folder" }]);
+  assert.equal(p.options.length, 3);
+  assert.match(p.options[2], /^No\b/);
+});

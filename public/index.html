@@ -9,14 +9,18 @@
   <meta property="og:title" content="AgentHub">
   <meta property="og:description" content="Private multi-agent control board.">
   <meta property="og:type" content="website">
+  <meta property="og:image" content="/brand/social.webp">
+  <meta property="og:image:alt" content="The AgentHub logo: four green faces around a purple one, above the word AgentHub.">
   <meta name="theme-color" content="#0f1115">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="AgentHub">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/brand/favicon-32.png" sizes="32x32" type="image/png">
-  <link rel="icon" href="/brand/favicon-64.png" sizes="64x64" type="image/png">
-  <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+  <!-- "?v=3" on the logo files: bumped when the artwork changes, so a phone or an installed app that kept the old
+       pictures fetches the new ones. -->
+  <link rel="icon" href="/brand/favicon-32.png?v=3" sizes="32x32" type="image/png">
+  <link rel="icon" href="/brand/favicon-64.png?v=3" sizes="64x64" type="image/png">
+  <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png?v=3">
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/styles.css">
   <!-- The opt-in "tactile" look: it only applies under html[data-style="tactile"] (Settings → Board → Style). -->
@@ -28,17 +32,18 @@
   <!-- Sticky bar: logo, New chat, settings. Everything below it scrolls with the page. -->
   <header class="topbar">
     <div class="top-row">
-      <h1 class="wordmark"><button type="button" class="wordmark-btn" id="logoRefresh" title="Refresh: read every agent now" aria-label="AgentHub: refresh, read every agent now"><img class="mark-logo logo-classic" src="/brand/mark.png" width="28" height="28" alt=""><img class="mark-logo logo-tactile logo-dark" src="/brand/tactile-mark.svg" width="28" height="28" alt="" hidden><img class="mark-logo logo-tactile logo-light" src="/brand/tactile-mark-light.svg" width="28" height="28" alt="" hidden><img class="wordmark-img logo-classic" src="/brand/wordmark.png" width="104" height="22" alt=""><img class="wordmark-img logo-tactile logo-dark" src="/brand/tactile-wordmark.svg" width="115" height="22" alt="" hidden><img class="wordmark-img logo-tactile logo-light" src="/brand/tactile-wordmark-light.svg" width="115" height="22" alt="" hidden></button></h1>
+      <h1 class="wordmark"><button type="button" class="wordmark-btn" id="logoRefresh" title="Refresh: read every agent now" aria-label="AgentHub: refresh, read every agent now"><img class="mark-logo logo-classic" src="/brand/mark.png?v=3" width="28" height="28" alt=""><img class="mark-logo logo-tactile logo-dark" src="/brand/tactile-mark.svg?v=3" width="28" height="28" alt="" hidden><img class="mark-logo logo-tactile logo-light" src="/brand/tactile-mark-light.svg?v=3" width="28" height="28" alt="" hidden><img class="wordmark-img logo-classic" src="/brand/wordmark.png?v=3" width="104" height="22" alt=""><img class="wordmark-img logo-tactile logo-dark" src="/brand/tactile-wordmark.svg?v=3" width="95" height="22" alt="" hidden><img class="wordmark-img logo-tactile logo-light" src="/brand/tactile-wordmark-light.svg?v=3" width="95" height="22" alt="" hidden></button></h1>
       <span class="updated" id="updated" aria-live="polite"></span>
+      <!-- Light / dark: here on computers; on phones it is in the Settings sheet's bar instead (the copy further down). -->
       <button type="button" class="refresh-btn theme-btn" id="themeBtn" aria-label="Switch to light mode" title="Switch to light mode"><svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></g></svg><svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
-      <button type="button" class="refresh-btn" id="refreshBtn" aria-label="Refresh: read every agent now" title="Refresh: read every agent now"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button type="button" class="refresh-btn clock-btn" id="refreshBtn" aria-label="Refresh: read every agent now" title="Refresh: read every agent now"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button type="button" class="new-chat" id="newChat" aria-label="Start a new chat">+ New<span class="nc-long"> chat</span></button>
       <button type="button" class="gear" id="settingsBtn" aria-label="Settings" title="Settings">⚙︎</button>
     </div>
   </header>
 
   <div class="top" aria-label="Agents and filters">
-    <div class="agents" role="group" aria-label="Agents. Tap to filter by agent, press and hold for options." id="agentPills"></div>
+    <div class="agents" role="group" aria-label="Agents. Tap to filter by agent; the arrow on a button opens its options." id="agentPills"></div>
 
     <div class="chips" role="group" aria-label="Status filter" id="statusChips">
       <button type="button" data-status="all" aria-pressed="true">All</button>
@@ -82,6 +87,12 @@
           <option value="all">All time</option>
         </select>
       </label>
+      <!-- View (kept on this device): Cards, Compact rows, or Columns (computers only). Phones start in Compact. -->
+      <div class="chips view-chips" role="group" aria-label="View" id="viewChips">
+        <button type="button" data-view="cards" aria-pressed="false" aria-label="Cards: big cards" title="Cards"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="1" y="1" width="6.5" height="14" rx="1"/><rect x="8.5" y="1" width="6.5" height="14" rx="1"/></svg></button>
+        <button type="button" data-view="compact" aria-pressed="false" aria-label="Compact: short rows" title="Compact: short rows"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="1" y="1.5" width="14" height="3" rx="1"/><rect x="1" y="6.5" width="14" height="3" rx="1"/><rect x="1" y="11.5" width="14" height="3" rx="1"/></svg></button>
+        <button type="button" data-view="columns" aria-pressed="false" aria-label="Columns: a board by status" title="Columns: a board by status"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="1" y="1" width="3" height="14" rx="1"/><rect x="5" y="1" width="3" height="9" rx="1"/><rect x="9" y="1" width="3" height="12" rx="1"/><rect x="13" y="1" width="2" height="6" rx="1"/></svg></button>
+      </div>
       <!-- Cards per screen on a computer (kept on this device), drawn as little grids: 3 tall, 4 as 2 × 2, or 6 as 2 rows of 3. -->
       <div class="chips grid-chips" role="group" aria-label="Cards per screen" id="gridChips">
         <button type="button" data-grid="3" aria-pressed="false" aria-label="3 cards per screen, one tall row" title="3 per screen: one row of tall cards"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="1" y="1" width="4" height="14" rx="1"/><rect x="6" y="1" width="4" height="14" rx="1"/><rect x="11" y="1" width="4" height="14" rx="1"/></svg></button>
@@ -112,6 +123,10 @@
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <form method="dialog" class="sheet-head">
       <h2 id="sheetTitle">Details</h2>
+      <!-- Quick settings: shown in the Settings sheet only (app.js openSettings), on phones. Light / dark, kept on this device. -->
+      <div class="sheet-quick" id="sheetQuick" hidden>
+        <button type="button" class="refresh-btn theme-btn" id="themeBtnQuick" aria-label="Switch to light mode" title="Switch to light mode"><svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></g></svg><svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+      </div>
       <button class="ghost" value="close" aria-label="Close">Close</button>
     </form>
     <div id="sheetBody" class="sheet-body"></div>

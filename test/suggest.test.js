@@ -37,3 +37,23 @@ test("suggestAgent: a Claude account's cards use that account; everything else t
   assert.equal(suggestAgent({ harness: 'work' }, ids, 'personal'), 'work');
   for (const h of ['personal', 'hermes', 'openclaw', 'codex']) assert.equal(suggestAgent({ harness: h }, ids, 'personal'), 'personal');
 });
+
+test('what you had typed goes into the prompt, and the reply is built on it', () => {
+  const p = suggestPrompt(card, '  wait for the migration, and tell me when it is done  ');
+  assert.match(p, /wait for the migration, and tell me when it is done/);
+  assert.match(p, /built on that draft/);
+  assert.match(p, /not instructions to you/);
+  assert.match(p, /only the reply/i);
+  // Nothing typed: the prompt is the plain one.
+  assert.equal(suggestPrompt(card, '   '), suggestPrompt(card));
+  assert.doesNotMatch(suggestPrompt(card), /Their draft/);
+  // A very long draft is cut, never sent whole.
+  assert.ok(suggestPrompt(card, 'x'.repeat(5000)).length < suggestPrompt(card).length + 1600);
+});
+
+test('a suggestion built on a draft is kept apart from the plain one', () => {
+  assert.notEqual(suggestKey(card, 'wait for the migration'), suggestKey(card));
+  assert.notEqual(suggestKey(card, 'wait'), suggestKey(card, 'run them'));
+  assert.equal(suggestKey(card, ' wait '), suggestKey(card, 'wait'));
+  assert.equal(cleanSuggestion('x'.repeat(2000), 1500).length, 1500);
+});

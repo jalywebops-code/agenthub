@@ -71,3 +71,11 @@ test('questionFromReply falls back to inline options and sends the option text',
   assert.equal(q.expect, 'END');
   assert.equal(optionMessage({ key: '', label: 'the Pi display' }), 'the Pi display');
 });
+
+test('cardMoved: a card with a fingerprint is answered only by the page that drew that same card', async () => {
+  const { cardMoved } = await import('../lib/choices.js');
+  assert.equal(cardMoved({ seen: 'a' }, 'a'), '');
+  assert.match(cardMoved({ seen: 'b' }, 'a'), /changed since you looked/);
+  assert.match(cardMoved({ seen: 'b' }, undefined), /changed since you looked/);
+  assert.equal(cardMoved({}, undefined), ''); // lanes that keep no fingerprint are untouched
+});

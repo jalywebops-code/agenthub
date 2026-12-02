@@ -85,3 +85,18 @@ test('a new session passes the shell and its script as separate arguments (no se
   assert.equal(call[at + 1], `'claude' 'it'\\''s $(rm -rf ~) \`x\`'`);
   assert.equal(call.length, at + 2);
 });
+
+test('approve with another "Yes…" row moves to that row, then Enter; never to a row that is not a Yes', async () => {
+  const s = screen('claude-approval');
+  const moved = s.replace(' ❯ 1. Yes', '   1. Yes').replace('   2. Yes, and', ' ❯ 2. Yes, and');
+  assert.equal(detectPrompt(moved).selected, 1);
+  _setCapture(async () => (tmux.keys().includes('Down') ? moved : s));
+  await act('%7', { kind: 'approve', expectPrompt: true, expectText: detectPrompt(s).text, index: 1 });
+  assert.deepEqual(tmux.keys(), ['Down', 'Enter']);
+  assert.deepEqual(tmux.pasted(), []);
+  tmux.reset();
+  _setCapture(async () => s);
+  await assert.rejects(act('%7', { kind: 'approve', expectPrompt: true, expectText: detectPrompt(s).text, index: 2 }), /not a "Yes"/);
+  await assert.rejects(act('%7', { kind: 'approve', expectPrompt: true, expectText: detectPrompt(s).text, index: 9 }), /not a "Yes"/);
+  assert.deepEqual(tmux.keys(), []);
+});

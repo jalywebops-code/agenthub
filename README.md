@@ -6,7 +6,8 @@
 
 <p align="center">
   <b>One board for every AI agent on your computer.</b><br>
-  See what each one is doing, what is waiting on you, and answer from any browser — your phone included.
+  See what each one is doing, what is waiting on you, and answer from any browser — your phone included.<br>
+  Install it as an app on your computer and your phone. It runs on your own machine: no cloud, no account.
 </p>
 
 <p align="center">
@@ -18,8 +19,8 @@
 </p>
 
 <p align="center">
-  Works with <b>Claude Code</b> · <b>Codex</b> · <b>Hermes</b> · <b>OpenClaw</b><br>
-  <sub>Several accounts of from one provider can run side by side, and built so more agents plug in: each one is a single small module.</sub>
+  Works with <b>Claude Code</b> · <b>Codex</b> · <b>Hermes</b> · <b>OpenClaw</b> · <b>Muse Code</b> · <b>Cursor</b> and other <b>ACP</b> agents · agents in <b>Slack</b><br>
+  <sub>Several accounts from one provider can run side by side, and built so more agents plug in: each one is a single small module.</sub>
 </p>
 
 <p align="center">
@@ -80,7 +81,8 @@ So I built AgentHub: the same idea, on the phone and computer you already have. 
 - **Light and dark**, or match the device. Two styles: a clean **classic** look and an embossed **tactile** one with
   pressable keys and status lamps.
 - **Several accounts of the same agent** side by side (Claude Code in this example), each marked with its own coloured tag.
-- **Phone first**: add it to your Home Screen and it opens full-screen like an app; pull down to refresh.
+- **Installs like an app**: on a computer, Install in Chrome or Edge (or Add to Dock in Safari) gives it its own
+  window and icon; on a phone, add it to your Home Screen and it opens full-screen, with pull down to refresh.
 
 <details>
 <summary><b>Every feature, in one list</b> (there are a lot of small ones)</summary>
@@ -111,7 +113,7 @@ So I built AgentHub: the same idea, on the phone and computer you already have. 
 - Continue a chat that stopped with a report, with a five-second Undo; Continue all at once
 - Continue at reset: a chat stopped by a usage limit continues two minutes after the limit resets (cancellable)
 - Plan-usage rings on each Claude account and Codex: session and weekly usage drain around the button, amber from 75%,
-  red from 90%; press and hold for the numbers and reset times
+  red from 90%; hover for the numbers and reset times
 - New chat with one agent or several at once, in a project folder, with a model of your choice
 - Ask any agent a read-only side question about a chat
 - Hand a task off to another agent, or have Hermes do one thing a chat asked you to do and send the result back
@@ -119,7 +121,7 @@ So I built AgentHub: the same idea, on the phone and computer you already have. 
 **Agents and health**
 - A status light on every agent button (ready, degraded, down) and a health ring on the settings button that shows the
   board's last read at a glance
-- Press and hold an agent for its details, to re-check it, to restart the Hermes or OpenClaw gateway, or to hide it on
+- Press the small arrow on an agent for its details, to re-check it, to restart the Hermes or OpenClaw gateway, or to hide it on
   this device
 - Several Claude Code accounts side by side, each with its own coloured tag; read-only folders of tool sessions shown
   with their own label
@@ -131,7 +133,8 @@ So I built AgentHub: the same idea, on the phone and computer you already have. 
 - Account tags in colour; the tactile style has its own embossed logo
 
 **Phone and computer**
-- Home Screen app (full screen), pull down to refresh, 44px touch targets, works over Tailscale with HTTPS
+- Installable: its own window and icon on a computer, a full-screen Home Screen app on a phone
+- Pull down to refresh, 44px touch targets, works over Tailscale with HTTPS
 - The page updates itself when AgentHub is updated
 - Start with your computer (launchd on macOS, systemd on Linux) in one click; restart the board from Settings
 - `bin/ah` to start answerable Claude Code and Codex sessions from a terminal
@@ -183,7 +186,8 @@ its data in a throwaway folder — it never reads or changes anything real. (Eve
 
 ## Install
 
-**Needs:** macOS or Linux · Node.js 20+ · tmux · at least one of Claude Code, Codex, Hermes or OpenClaw.
+**Needs:** macOS or Linux · Node.js 20+ · tmux · at least one of Claude Code, Codex, Hermes, OpenClaw or
+Muse Code.
 Optional: Tailscale (phone access), Chrome or Chromium (link previews).
 
 ```bash
@@ -279,7 +283,7 @@ your own devices can reach it. See [phone access](docs/phone-access.md).
 ## Guides
 
 - [Setting up](docs/setup.md): install, the service, Settings, which files stay private.
-- [Agents](docs/agents.md): what each card can do, tmux, several Claude accounts, plan usage, Hermes, OpenClaw.
+- [Agents](docs/agents.md): what each card can do, tmux, several Claude accounts, plan usage, Hermes, OpenClaw, Muse Code, Cursor and other ACP agents, agents in Slack.
 - [Phone access](docs/phone-access.md): Tailscale, HTTPS, the Home Screen app, home Wi-Fi.
 - [Security](docs/security.md): the PIN, who can act, what leaves your computer.
 
@@ -298,7 +302,7 @@ before sending a change.
 ## Not affiliated
 
 AgentHub is an independent project. It is not made by or affiliated with Anthropic, OpenAI, Nous Research or the makers
-of Hermes or OpenClaw; their names are used only to say which agents it works with.
+of Hermes, OpenClaw, Muse Code, Cursor or Slack; their names are used only to say which agents it works with.
 
 ## License
 

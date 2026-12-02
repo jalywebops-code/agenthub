@@ -17,7 +17,7 @@ test('answers only when addressed as this computer', async () => {
 });
 
 test('routes that touch the real computer are refused, even from its own page', async () => {
-  for (const p of ['/api/install-service', '/api/setup', '/api/detect', '/api/pin', '/api/first-pin', '/api/restart-board', '/api/lane', '/api/upload', '/api/preview']) {
+  for (const p of ['/api/install-service', '/api/setup', '/api/slack-token', '/api/detect', '/api/pin', '/api/first-pin', '/api/restart-board', '/api/lane', '/api/upload', '/api/preview']) {
     const r = await demo.request('POST', p, { body: { confirm: true } });
     assert.equal(r.status, 403, p);
     assert.match(r.json.error, /Not in the demo/, p);

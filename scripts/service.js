@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { config, ROOT } from '../lib/config.js';
-import { DEFAULT_LABEL, serviceLabel, rememberLabel, forgetLabel, fillTemplate } from '../lib/service.js';
+import { DEFAULT_LABEL, serviceLabel, rememberLabel, forgetLabel, fillTemplate, reloadLaunchAgent } from '../lib/service.js';
 
 const [, , action, ...args] = process.argv;
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : ''; };
@@ -25,7 +25,7 @@ const SYS = MAC ? {
   file: (name) => `${name}.plist`,
   templates: { board: 'launchd/agenthub.plist.template', hermes: 'launchd/agenthub-hermes-dashboard.plist.template' },
   xml: true,
-  start: (name, file) => { quietly(() => sh('/bin/launchctl', 'bootout', `gui/${process.getuid()}/${name}`)); sh('/bin/launchctl', 'bootstrap', `gui/${process.getuid()}`, file); },
+  start: (name, file) => reloadLaunchAgent(name, file),
   stop: (name) => quietly(() => sh('/bin/launchctl', 'bootout', `gui/${process.getuid()}/${name}`)),
   done: () => {},
 } : {

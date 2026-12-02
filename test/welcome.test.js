@@ -58,3 +58,16 @@ test('everything ready; an agent switched off says so', () => {
   assert.deepEqual(r.agents.map((x) => `${x.key}:${x.state}`), ['claude:ready', 'codex:off', 'hermes:ready', 'openclaw:ready']);
   assert.equal(r.tmux.ok, true);
 });
+
+test('Muse Code is listed only where it is installed or switched on', () => {
+  const bare = computer();
+  assert.equal(byKey(welcomeChecks(defaultSetup(), bare.env, bare.facts)).muse, undefined);
+  const has = computer({ programs: [`${HOME}/.local/bin/muse`] });
+  assert.equal(byKey(welcomeChecks(defaultSetup(), has.env, has.facts)).muse.state, 'off');
+  const s = defaultSetup();
+  s.agents.muse.enabled = true;
+  assert.equal(byKey(welcomeChecks(s, has.env, has.facts)).muse.state, 'ready');
+  const missing = byKey(welcomeChecks(s, bare.env, bare.facts)).muse;
+  assert.equal(missing.state, 'not-installed');
+  assert.equal(missing.steps[0].link, LINKS.muse);
+});

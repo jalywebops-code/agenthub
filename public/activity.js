@@ -81,12 +81,10 @@ const RECENT_MS = 24 * 3600 * 1000;
 
 export function boardLayout(cards, now = Date.now()) {
   const needs = newestFirst(cards.filter(isNeedsYou));
-  // Running first, then updates, then the quiet ones; newest first within each. A card with nothing said yet is skipped.
-  const recentRank = (c) => (c.status === 'working' ? 0 : c.status === 'update' ? 1 : 2);
+  // What you touched or heard from last goes on top, whatever its status. A card with nothing said yet is skipped.
   // Automatic runs (Kanban, `codex exec`, `claude -p`, subagents) stay in their projects only.
   const recent = newestFirst(cards.filter((c) => !isNeedsYou(c) && !c.closedAt && !c.automated && now - (c.lastActivity || 0) < RECENT_MS
-    && (c.status === 'working' || (c.lastReply || c.replyEnd || '').trim())))
-    .sort((a, b) => recentRank(a) - recentRank(b));
+    && (c.status === 'working' || (c.lastReply || c.replyEnd || '').trim())));
   const groups = new Map();
   for (const c of cards) {
     if (!groups.has(c.project)) groups.set(c.project, []);
@@ -102,4 +100,24 @@ export function boardLayout(cards, now = Date.now()) {
     })
     .map(([name, all]) => ({ name, all, cards: all.filter((c) => !isNeedsYou(c)), above: all.filter(isNeedsYou).length }));
   return { needs, recent, projects };
+}
+
+export const VIEWS = ['cards', 'compact', 'columns'];
+
+/**
+ * The view to draw: this device's own choice if it made one, else Compact on a phone and Cards on a computer.
+ * Columns need a computer, so on a phone they fall back to Compact.
+ */
+export function effectiveView(choice, wide) {
+  const v = VIEWS.includes(choice) ? choice : wide ? 'cards' : 'compact';
+  return v === 'columns' && !wide ? 'compact' : v;
+}
+
+/** The Columns view's columns, left to right: [key, heading]. */
+export const COLUMNS = [['blocked', 'Blocked'], ['review', 'Review'], ['update', 'Update'], ['working', 'Running'], ['quiet', 'Idle & done']];
+
+/** Which column a card sits in: approvals with Blocked; idle, done and anything else quiet together. */
+export function columnOf(c) {
+  if (c.needsApproval || c.status === 'blocked') return 'blocked';
+  return ['review', 'update', 'working'].includes(c.status) ? c.status : 'quiet';
 }

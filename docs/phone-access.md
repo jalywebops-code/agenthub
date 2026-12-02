@@ -24,6 +24,13 @@ Tailscale encrypts everything between your devices, and only devices signed in t
 In Safari on the phone: Share → **Add to Home Screen**. AgentHub then opens full-screen like an app; pull down from
 the top of the board to refresh it.
 
+### As an app on your computer
+
+Open the board in Chrome or Edge and choose **Install AgentHub** (the install icon in the address bar, or the browser
+menu). In Safari on a Mac: File → **Add to Dock**. AgentHub then has its own window and its own icon in the Dock or
+taskbar. It is still the same local board: nothing is downloaded from a store, and it only works while AgentHub is
+running on your computer.
+
 ## Home Wi-Fi
 
 Off by default. Switch it on in Settings → Phone access (on the computer) to open the board on your home network

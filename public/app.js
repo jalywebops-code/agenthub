@@ -1,19 +1,23 @@
 // AgentHub board UI. Vanilla JS, no build step. All data rendered with textContent.
-import { activity, foldApplies, pickAge, cardActions, boardLayout, newestFirst, DEFER_TEXT, RESUME_TEXT, CONTINUE_TEXT } from './activity.js';
+import { activity, foldApplies, pickAge, cardActions, boardLayout, newestFirst, effectiveView, COLUMNS, columnOf, DEFER_TEXT, RESUME_TEXT, CONTINUE_TEXT } from './activity.js';
 
 // Until the first board data arrives; then each agent's name comes from this install's setup (load()).
-const HARNESS = { hermes: 'Hermes', openclaw: 'OpenClaw', claude: 'Claude Code', codex: 'Codex' };
+const HARNESS = { hermes: 'Hermes', openclaw: 'OpenClaw', claude: 'Claude Code', codex: 'Codex', muse: 'Muse Code', slack: 'Slack' };
 // What each lane is, from the board data: 'claude' for every Claude Code account (they share Claude's mark, and are
 // told apart by their accent colours and tag), else the agent itself.
 const kindOf = (harness) => state.data?.lanes?.[harness]?.kind || harness;
 const laneOf = (harness) => state.data?.lanes?.[harness] || {};
-const runsInFolder = (harness) => ['claude', 'codex'].includes(kindOf(harness));
+// Claude Code and Codex are answered through tmux; they and Muse Code always work in a project folder.
+const runsInTmux = (harness) => ['claude', 'codex'].includes(kindOf(harness));
+const runsInFolder = (harness) => runsInTmux(harness) || ['muse', 'acp'].includes(kindOf(harness));
 const STATUS_LABEL = { blocked: 'Blocked', review: 'Review', update: 'Update', working: 'Running', idle: 'Idle', done: 'Done' };
 const needsYou = (c) => (c.status === 'blocked' || c.status === 'review') && !c.closedAt;
-const LONG_PRESS_MS = 500;
 
 const state = {
   data: null,
+  // This device's view (Cards / Compact / Columns); '' until it picks one (then Compact on a phone, Cards on a computer).
+  view: (() => { try { return localStorage.getItem('agenthub_view') || ''; } catch { return ''; } })(),
+  rowsOpen: new Set(), // compact rows you opened in place (kept across refreshes)
   needs: false,
   status: 'all',
   harness: 'all',
@@ -99,9 +103,11 @@ function nameBesideTag(k) {
 // Icons that failed to load: drawn as the stand-in straight away after that, never requested again on each redraw.
 const missingIcons = new Set();
 function agentIcon(harness, cls = 'agent-icon') {
-  const icon = kindOf(harness) === 'claude' ? 'claude' : harness;
-  // The stand-in carries the agent's initial, so a dark brand colour (Hermes) never reads as an empty square.
-  const standIn = () => h('span', { class: `${cls} mark mark-${icon}`, 'aria-hidden': 'true' }, icon[0].toUpperCase());
+  const icon = kindOf(harness) === 'claude' ? 'claude' : kindOf(harness) === 'acp' ? 'acp' : harness;
+  // The stand-in carries the agent's initial, so a dark brand colour (Hermes) never reads as an empty square. An agent
+  // added in Settings has no official mark on this computer: its initial, from the name set there.
+  const standIn = () => h('span', { class: `${cls} mark mark-${icon}`, 'aria-hidden': 'true' }, (icon === 'acp' ? (laneOf(harness).name || HARNESS[harness] || 'A') : icon)[0].toUpperCase());
+  if (icon === 'acp') return standIn();
   if (missingIcons.has(icon)) return standIn();
   const img = h('img', { class: cls, src: `/icons/${icon}.png`, alt: '', width: '20', height: '20', 'aria-hidden': 'true' });
   img.addEventListener('error', () => { missingIcons.add(icon); img.replaceWith(standIn()); }, { once: true });
@@ -142,8 +148,8 @@ async function api(path, opts = {}) {
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
 
 /**
- * How current the board is, shown as the ring around the settings gear (teal current, amber stale, red offline).
- * The words appear next to it only when something is wrong; the gear's label always carries them.
+ * How current the board is, shown as the ring around the refresh button (teal current, amber stale, red offline).
+ * The words appear next to it only when something is wrong; the button's label always carries them.
  */
 /** Current (green) until two refreshes are missed; then amber, saying how long it has been. */
 function showHealth() {
@@ -155,10 +161,10 @@ function showHealth() {
 }
 
 function setHealth(kind, text) {
-  const gear = $('settingsBtn');
-  gear.dataset.health = kind;
-  gear.title = `Settings · ${text}`;
-  gear.setAttribute('aria-label', `Settings. ${text}`);
+  const btn = $('refreshBtn');
+  btn.dataset.health = kind;
+  btn.title = `Refresh: read every agent now · ${text}`;
+  btn.setAttribute('aria-label', `Refresh: read every agent now. ${text}`);
   $('updated').textContent = kind === 'ok' ? '' : text;
 }
 
@@ -215,23 +221,83 @@ async function load({ readNow = false } = {}) {
 }
 
 /**
- * The settings gear as a clock: a light green spark goes once round the ring, clockwise from 12 o'clock,
+ * The refresh button as a clock: a light green spark goes once round the ring, clockwise from 12 o'clock,
  * over one board round (30 s plus the time the server takes to read the agents, as measured), starting from when the
  * server last read them. As it reaches 12 the page asks for the new board at once, so new data lands with the spark
  * at 12; the ring then gives one faint pulse and the spark sets off again. If the server is late the spark waits at 12.
+ * While the page itself asked for a read (Refresh, pull down, opening the page) the spark is the only thing that moves:
+ * it speeds up from where it is and laps the ring (startSpin), then runs on to its countdown place (stopSpin).
  */
 let clockCheck = 0;
+let landing = null; // the spark's last stretch back to its countdown place, while it is on it
+const LAP_MS = 900; // one lap of the ring while reading
+
+/** The angle the countdown spark is at `ahead` ms from now (0 at 12 o'clock, 360 after one board round). */
+function countdownAngle(ahead = 0) {
+  const round = state.roundMs || (state.data?.refreshMs || 30000) + 2000;
+  const elapsed = Math.min(round, Math.max(0, Date.now() + ahead - (state.data?.generatedAt || Date.now())));
+  return (elapsed / round) * 360;
+}
+/** Where the spark is drawn right now, 0 to 360. */
+const sparkNow = () => (parseFloat(getComputedStyle($('refreshBtn'), '::before').getPropertyValue('--sweep')) || 0) % 360;
+
+function endLanding() {
+  if (!landing) return;
+  clearTimeout(landing.timer);
+  landing = null;
+  $('refreshBtn').classList.remove('landing');
+}
+
+/** A read the page asked for: the spark speeds up from where it is, round to 12, and keeps lapping until it lands. */
+function startSpin() {
+  const btn = $('refreshBtn');
+  if (btn.classList.contains('reading')) return;
+  const from = sparkNow(); // (read before the landing class goes: pressed again mid-landing, it carries on from there)
+  endLanding();
+  btn.style.setProperty('--from', `${from}deg`);
+  btn.style.setProperty('--home', `${Math.round((1 - from / 360) * LAP_MS)}ms`);
+  btn.classList.add('reading');
+}
+
+/**
+ * The read is over: the spark carries on round, at the same speed, to where the countdown now is (just past 12 when
+ * new data landed) and the countdown takes over from there, so it never jumps. `pulse`: the ring pulses as it arrives.
+ */
+function stopSpin(pulse = false) {
+  const btn = $('refreshBtn');
+  if (landing) { landing.pulse ||= pulse; return; }
+  if (!btn.classList.contains('reading') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    btn.classList.remove('reading');
+    if (pulse) btn.classList.add('pulse');
+    return;
+  }
+  const from = sparkNow();
+  const ahead = (a) => (a <= from ? a + 360 : a);
+  const ms = (to) => ((to - from) / 360) * LAP_MS;
+  const to = ahead(countdownAngle(ms(ahead(countdownAngle())))); // where the countdown will be when the spark gets there
+  btn.style.setProperty('--from', `${from}deg`);
+  btn.style.setProperty('--to', `${to}deg`);
+  btn.style.setProperty('--land', `${Math.round(ms(to))}ms`);
+  btn.classList.add('landing');
+  btn.classList.remove('reading');
+  landing = { pulse, timer: setTimeout(() => {
+    const withPulse = landing.pulse;
+    endLanding();
+    if (withPulse) btn.classList.add('pulse');
+  }, ms(to)) };
+}
+
 function startClock(pulse = false) {
-  const gear = $('settingsBtn');
+  const btn = $('refreshBtn');
   const round = state.roundMs || (state.data?.refreshMs || 30000) + 2000;
   const elapsed = Math.min(round, Math.max(0, Date.now() - (state.data?.generatedAt || Date.now())));
-  gear.style.setProperty('--cycle', `${round}ms`);
-  gear.style.setProperty('--elapsed', `${-elapsed}ms`);
-  gear.classList.remove('clock', 'pulse', 'reading');
-  void gear.offsetWidth; // restart the animations
-  gear.classList.add('clock');
-  if (state.readingNow) gear.classList.add('reading'); // still waiting for the read the page asked for: no pulse yet
-  else if (pulse) gear.classList.add('pulse');
+  btn.style.setProperty('--cycle', `${round}ms`);
+  btn.style.setProperty('--elapsed', `${-elapsed}ms`);
+  btn.classList.remove('clock', 'pulse');
+  void btn.offsetWidth; // restart the animations
+  btn.classList.add('clock');
+  if (state.readingNow) return; // still waiting for the read the page asked for: the spark keeps lapping, no pulse yet
+  stopSpin(pulse);
   clearTimeout(clockCheck);
   clockCheck = setTimeout(load, round - elapsed + 300); // look for the new board as the spark reaches 12
 }
@@ -375,7 +441,7 @@ showAge();
 $('newChat').addEventListener('click', () => openNewChat());
 $('settingsBtn').addEventListener('click', () => openSettings());
 
-// ---------- agent pills: filter + status light; press and hold for the agent's menu ----------
+// ---------- agent pills: filter + status light; the arrow on a pill opens the agent's menu ----------
 function setHarness(key) {
   state.harness = key;
   render();
@@ -384,7 +450,7 @@ function setHarness(key) {
 // ---------- agents hidden on this device ----------
 // For screenshots: an agent hidden here loses its button, its cards and its place in New chat, Ask, Hand off and
 // Have Hermes do it, on this device only. It keeps running and nothing is sent to it; other devices still show it.
-// Hidden from its press-and-hold menu; shown again from Settings → On this device.
+// Hidden from its menu; shown again from Settings → On this device.
 state.hidden = (() => { try { return new Set(JSON.parse(localStorage.getItem('agenthub_hidden') || '[]')); } catch { return new Set(); } })();
 const isHidden = (key) => state.hidden.has(key);
 /** The board's cards without those of agents hidden here (all of them stay in state.allCards). */
@@ -412,7 +478,7 @@ function agentToggles() {
     h('input', { type: 'checkbox', checked: !isHidden(k), onchange: (ev) => setHidden(k, !ev.target.checked) }), h('span', {}, `Show ${HARNESS[k]}`)));
 }
 
-/** Press and hold (or right-click) the All button: choose which agents this board shows on this device. */
+/** The arrow on the All button: choose which agents this board shows on this device. */
 function openAllMenu() {
   openSheet('Agents on this board',
     h('p', { class: 'note' }, 'On this device only. A hidden agent keeps running; nothing is sent to it.'),
@@ -428,31 +494,22 @@ function setHidden(key, hide) {
   render();
 }
 
-/** Tap runs `onTap`; holding ~500 ms (touch, pen or mouse) runs `onHold` instead. Right-click and the menu key also open it. */
-function pressable(el, onTap, onHold) {
-  let timer = null;
-  let held = false;
-  let start = null;
-  const cancel = () => { clearTimeout(timer); timer = null; };
-  el.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0) return;
-    held = false;
-    start = { x: ev.clientX, y: ev.clientY };
-    timer = setTimeout(() => { held = true; timer = null; navigator.vibrate?.(15); onHold(); }, LONG_PRESS_MS);
-  });
-  el.addEventListener('pointermove', (ev) => {
-    if (timer && start && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 10) cancel(); // scrolling, not holding
-  });
-  for (const t of ['pointerup', 'pointerleave', 'pointercancel']) el.addEventListener(t, cancel);
+/**
+ * A tap runs `onTap`; a click on the small arrow inside the button (`.pill-more`) runs `onMenu`. Nothing opens by
+ * waiting: no press-and-hold timer. Right-click, the menu key, Shift+F10 and the Down arrow open it from the keyboard.
+ */
+function menuButton(el, onTap, onMenu) {
   el.addEventListener('click', (ev) => {
-    if (held) { ev.preventDefault(); held = false; return; }
+    if (ev.target.closest('.pill-more')) { ev.preventDefault(); onMenu(); return; }
     onTap();
   });
-  el.addEventListener('contextmenu', (ev) => { ev.preventDefault(); cancel(); held = false; onHold(); });
+  el.addEventListener('contextmenu', (ev) => { ev.preventDefault(); onMenu(); });
   el.addEventListener('keydown', (ev) => {
-    if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) { ev.preventDefault(); onHold(); }
+    if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10') || ev.key === 'ArrowDown') { ev.preventDefault(); onMenu(); }
   });
 }
+/** The arrow that opens a button's menu. */
+const moreArrow = () => h('span', { class: 'pill-more', 'aria-hidden': 'true', title: 'Options' }, '▾');
 
 const HEALTH_WORD = { ok: 'ready', idle: 'nothing running', down: 'down', restarting: 'restarting' };
 /** An agent's light: orange while the board restarts it, else what the server says (lib/health.js). */
@@ -464,19 +521,19 @@ function renderAgentPills() {
   const key = JSON.stringify([state.harness, [...state.hidden], Object.entries(lanes).map(([k, l]) => [k, l.connected, laneHealth(k, l), l.why, l.usage?.windows])]);
   if (key === state.pillsKey) { glowPills(); return; }
   state.pillsKey = key;
-  const hiddenNote = state.hidden.size ? ' Some agents are hidden on this device; press and hold to show them.' : '';
-  const all = h('button', { type: 'button', class: 'agent-pill', 'aria-pressed': String(state.harness === 'all'), 'aria-label': `All agents. Press and hold to choose which agents this board shows.${hiddenNote}` }, 'All');
-  pressable(all, () => setHarness('all'), openAllMenu);
+  const hiddenNote = state.hidden.size ? ' Some agents are hidden on this device; open its options (the arrow) to show them.' : '';
+  const all = h('button', { type: 'button', class: 'agent-pill', 'aria-pressed': String(state.harness === 'all'), 'aria-label': `All agents. Use the arrow to choose which agents this board shows.${hiddenNote}` }, 'All', moreArrow());
+  menuButton(all, () => setHarness('all'), openAllMenu);
   const pills = Object.entries(lanes).filter(([k]) => !isHidden(k)).map(([k, lane]) => {
     const on = state.harness === k;
     // The light: can the board act on this agent right now (lib/health.js)? Hover or hold says why.
     const health = laneHealth(k, lane);
     const used = usageText(lane.usage);
-    const label = `${lane.name}: ${HEALTH_WORD[health]}. ${lane.why || lane.reason}${used ? ` ${used}.` : ''} Tap to ${on ? 'show all agents' : `show only ${lane.name}`}; press and hold for options.`;
+    const label = `${lane.name}: ${HEALTH_WORD[health]}. ${lane.why || lane.reason}${used ? ` ${used}.` : ''} Tap to ${on ? 'show all agents' : `show only ${lane.name}`}; use the arrow for options.`;
     const b = h('button', { type: 'button', class: `agent-pill${health === 'down' ? ' off' : ''}`, 'data-agent': k, 'data-kind': lane.kind, 'data-accent': lane.accent || null, 'aria-pressed': String(on), 'aria-label': label, title: [lane.why || lane.reason, used].filter(Boolean).join('\n') },
-      agentIcon(k, 'pill-icon'), h('span', { class: `light ${health}`, 'aria-hidden': 'true' }), h('span', { class: 'pill-name' }, nameBesideTag(k)), acctBadge(k));
+      agentIcon(k, 'pill-icon'), h('span', { class: `light ${health}`, 'aria-hidden': 'true' }), h('span', { class: 'pill-name' }, nameBesideTag(k)), acctBadge(k), moreArrow());
     usageRing(b, lane.usage);
-    pressable(b, () => setHarness(on ? 'all' : k), () => openAgentMenu(k));
+    menuButton(b, () => setHarness(on ? 'all' : k), () => openAgentMenu(k));
     return b;
   });
   ringSizer.disconnect(); // the old buttons go; the new ones with a usage ring are watched for their size
@@ -530,6 +587,8 @@ function openCard(c) {
   for (const part of el.querySelectorAll('[data-expandable]')) part.showAll?.();
   openSheet(`${HARNESS[c.harness]}${c.project ? ` · ${c.project}` : ''}`, el);
   sheet.classList.add('card-sheet');
+  // Open at the end: the question and the buttons, with the latest of the chat just above them.
+  sheetBody.scrollTop = sheetBody.scrollHeight;
 }
 function openCardById(id) {
   const c = (state.data?.cards || []).find((x) => x.id === id);
@@ -586,6 +645,8 @@ function upToEnd(full, end) {
 
 /** Card text fills the card and shows its END (where the agent's point is); the top fades when there is more above. */
 function showTextEnds(root) {
+  // Compact rows that wait on you show the end of the agent's words; the top fades when some of it is cut.
+  for (const el of root.querySelectorAll('.row-line.ends')) el.classList.toggle('clipped', el.firstElementChild.offsetHeight > el.clientHeight + 1);
   for (const el of root.querySelectorAll('.card-text')) {
     el.scrollTop = el.scrollHeight;
     el.classList.toggle('clipped', el.scrollTop > 0);
@@ -631,6 +692,17 @@ function approvalBlock(c) {
   const text = h('span', {}, tail);
   return keepOpen(h('p', { class: 'msg menu', title: 'Tap to show more' }, h('b', {}, label), text), `${c.id}:prompt`,
     (open) => { text.textContent = open ? c.pendingPrompt : tail; });
+}
+
+/**
+ * A permission menu's other ways to say yes ("Yes, and don't ask again for …", "Yes, and switch to auto mode"), as
+ * quiet buttons under the request. Approve stays the plain Yes; each of these goes through the same confirm step.
+ */
+function approveChoices(c) {
+  if (!c.approveOptions?.length || c.question || c.closedAt || !cardActions(c).includes('approve')) return null;
+  return h('div', { class: 'question approve-options', role: 'group', 'aria-label': 'Other ways to approve' },
+    c.approveOptions.map((o) => h('button', { type: 'button', class: 'opt', title: `Approve with: ${o.label}`, onclick: () => openConfirmApprove(c, o) },
+      h('span', { class: 'opt-label' }, plain(o.label)))));
 }
 
 const plain = (t) => String(t || '').replace(/\*\*|__|`/g, '');
@@ -698,7 +770,7 @@ function openTypeAnswer(c) {
         label: 'Send answer',
         back: () => openTypeAnswer(c),
         act: async () => {
-          await post('/api/choose', { id: c.id, pick: q.freeText, text, expect: q.expect, confirm: true });
+          await post('/api/choose', { id: c.id, pick: q.freeText, text, expect: q.expect, seen: c.seen, confirm: true });
           sheet.close();
           toast(`Answered in ${HARNESS[c.harness]}`);
           setTimeout(load, 1500);
@@ -781,7 +853,7 @@ function openChoose(c, pick) {
       preview,
       label: 'Send answer',
       act: async () => {
-        await post('/api/choose', { id: c.id, pick, expect: q.expect, confirm: true });
+        await post('/api/choose', { id: c.id, pick, expect: q.expect, seen: c.seen, confirm: true });
         state.ticks?.delete(`${c.id}|${q.expect}`);
         sheet.close();
         toast(`Answered in ${HARNESS[c.harness]}`);
@@ -880,6 +952,7 @@ function cardEl(c) {
     replyBlock(c),
     // What it asks you to approve comes last, in a callout right above the buttons: the chat leads up to it.
     c.pendingPrompt && !c.question ? h('div', { class: 'ask-callout' }, approvalBlock(c)) : null,
+    approveChoices(c),
     c.question?.kind === 'approval' ? h('div', { class: 'ask-callout' }, clampable(h('p', { class: 'msg menu' }, h('b', {}, 'Asks to: '), c.pendingPrompt), `${c.id}:prompt`)) : null,
     questionBlock(c),
     linksRow(c),
@@ -899,10 +972,14 @@ const PRIMARY_ACTIONS = new Set(['approve', 'answer', 'review', 'continue', 'con
 // Kept behind "⋯": rarely the next step, and phones need the room for bigger buttons.
 const OVERFLOW_ACTIONS = new Set(['defer', 'details']);
 
-/** A card's buttons: its main action first (filled), the others quiet, Defer and Details in the "⋯" menu. */
+/**
+ * A card's buttons: its main action first (filled), the others quiet, Defer and Details in the "⋯" menu. The menu
+ * also ends the chat when the board can (the same confirm step the × button leads to).
+ */
 function actionsRow(c, keys) {
   const shown = keys.filter((k) => !OVERFLOW_ACTIONS.has(k));
   const more = keys.filter((k) => OVERFLOW_ACTIONS.has(k));
+  if (more.length && c.canEnd && !c.closedAt) more.push('end');
   const buttons = shown.map((k, i) => {
     const b = actionButton(c, k);
     if (i === 0 && PRIMARY_ACTIONS.has(k)) b.classList.add('primary-action');
@@ -978,6 +1055,7 @@ function actionButton(c, key) {
     case 'ask': return h('button', { type: 'button', class: 'ask', title: 'Ask any agent about this, without acting', onclick: () => openAsk(c) }, 'Ask');
     case 'defer': return h('button', { type: 'button', class: 'defer', title: 'Not now: tell the agent to hold off and move this card to Closed', onclick: () => openDefer(c) }, 'Defer');
     case 'result': return h('button', { type: 'button', class: 'approve', title: `Send what ${HARNESS[c.harness]} did back to the chat that asked`, onclick: () => openSendResult(c) }, `Send result to ${HARNESS[c.delegation.from.harness]}`);
+    case 'end': return h('button', { type: 'button', class: 'end-chat', title: `End this chat in ${HARNESS[c.harness]} (you confirm first)`, onclick: () => openEnd(c) }, 'End chat…');
     case 'resume': return h('button', { type: 'button', class: 'approve', disabled: !c.canReply, title: c.canReply ? 'Tell the agent to pick this back up' : c.replyBlockedReason, onclick: () => openResume(c) }, 'Resume');
     default: return h('button', { type: 'button', onclick: () => openDetails(c) }, 'Details');
   }
@@ -1027,6 +1105,7 @@ function restoreFocus(spot) {
 
 function drawBoard() {
   syncSelects();
+  const view = applyView();
   if (!state.data) return;
   renderAgentPills();
   drawGlance();
@@ -1044,7 +1123,12 @@ function drawBoard() {
   if (state.status === 'closed') {
     board.append(h('section', { class: 'group', 'aria-label': 'Closed' },
       h('h2', {}, 'Closed on the board', h('span', { class: 'gcount' }, `${cards.length} · reopen with ↺, or they come back on their own when something new happens`)),
-      h('div', { class: 'cards' }, cards.map(cardEl))));
+      h('div', { class: 'cards' }, cards.map(listCard))));
+    return;
+  }
+  // Columns (computers): one column per status, in place of the sections below.
+  if (view === 'columns') {
+    board.append(columnsBoard(cards));
     return;
   }
   // The Needs you button: just that list.
@@ -1081,7 +1165,8 @@ function drawBoard() {
 
 /** Cards per screen: the 3 / 4 / 6 switch on a computer; on a phone two per screen, so two screens' worth. */
 function perScreen() {
-  return window.matchMedia('(min-width: 760px)').matches ? Number(document.documentElement.dataset.grid || 4) : 4;
+  if (document.documentElement.dataset.view !== 'cards') return 10; // short rows: ten more at a time
+  return WIDE.matches ? Number(document.documentElement.dataset.grid || 4) : 4;
 }
 
 /**
@@ -1096,7 +1181,7 @@ function recentSection(list) {
   return h('section', { class: 'group recent-list', 'aria-label': 'Active' },
     h('h2', { class: 'recent-title' }, 'Active', h('span', { class: 'gcount' }, `${list.length} in the last day`),
       stalled.length > 1 ? h('button', { type: 'button', class: 'continue-all', title: 'Tell every stalled chat to keep going until it needs you', onclick: () => openContinueAll(stalled) }, `Continue all (${stalled.length})`) : null),
-    byAgent(list.slice(0, shown)),
+    h('div', { class: 'cards' }, list.slice(0, shown).map(listCard)),
     more > 0 ? h('button', { type: 'button', class: 'ghost more', onclick: () => { state.recentShown = shown + perScreen(); render(); } },
       `Show ${Math.min(more, perScreen())} more`) : null);
 }
@@ -1120,44 +1205,98 @@ function skeletonCards(label) {
     h('p', { class: 'sr-only' }, label), h('div', { class: 'cards' }, one(), one(), one(), one()));
 }
 
-/** Every Blocked / Review card, across projects, most recent first. */
-function needsSection(list) {
-  return h('section', { class: 'group needs-list', 'aria-label': 'Needs you' },
-    h('h2', { class: 'needs-title' }, 'Needs you', h('span', { class: 'gcount' }, String(list.length))),
-    byAgent(list));
+// ---------- views: Cards, Compact, Columns ----------
+const WIDE = window.matchMedia('(min-width: 760px)');
+WIDE.addEventListener('change', () => { if (state.data) render(); });
+
+/** Sets the page to the view in use (CSS and the View buttons follow it) and returns it. */
+function applyView() {
+  const view = effectiveView(state.view, WIDE.matches);
+  document.documentElement.dataset.view = view;
+  for (const b of $('viewChips').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.view === view));
+  return view;
+}
+
+/** A card in a list: the big card in Cards, else a short row (opened in place, back to the full card, when tapped). */
+function listCard(c) {
+  if (effectiveView(state.view, WIDE.matches) === 'cards') return cardEl(c);
+  return state.rowsOpen.has(c.id) ? openRow(c) : compactRow(c, false);
+}
+
+function toggleRow(id) {
+  if (state.rowsOpen.has(id)) state.rowsOpen.delete(id); else state.rowsOpen.add(id);
+  render();
+}
+
+/** A compact row opened in place: the full card with its buttons, and a Collapse bar on top. */
+function openRow(c) {
+  const el = cardEl(c);
+  el.classList.add('inline-open');
+  el.prepend(h('button', { type: 'button', class: 'ghost collapse-btn', 'aria-label': `Collapse ${c.title}`, onclick: () => toggleRow(c.id) }, '▴ Collapse'));
+  return el;
+}
+
+/** What the agent last said that matters: its question or approval request, else the end of its reply, on one line. */
+function rowSaid(c) {
+  // An approval: what would run, then the question (a row that waits on you shows the end, so the question always shows).
+  const request = c.request?.ask ? [c.request.detail, c.request.ask].filter(Boolean).join(' · ') : '';
+  const text = c.question?.text || request || (c.pendingPrompt && `Asks to: ${c.pendingPrompt}`) || c.ask || c.replyEnd || c.lastReply
+    || (c.status === 'working' ? `Working${c.lastActivity ? ` · ${fmtDur(Date.now() - c.lastActivity)}` : ''}` : '');
+  return plain(text).replace(/\s+/g, ' ').trim();
 }
 
 /**
- * Cards grouped by agent, in the order of the agent buttons, each under its icon, name and count (each group keeps
- * the list's order). One agent alone (or a filter on one) needs no heading.
+ * One short row: icon, title, status, what you asked, what the agent answered. The row is one button (tap to open).
+ * A card that waits on you shows the END of what the agent said (where its question is) and, under the row, the
+ * card's own buttons (Answer, Approve, Reply…), so it can be dealt with without opening it. `inColumn`: shows the
+ * folder, opens the full card over the board (a column is too narrow to open it in place), and keeps only Approve.
  */
-function byAgent(list) {
-  const order = Object.keys(state.data?.lanes || {});
-  const groups = new Map();
-  for (const c of list) {
-    if (!groups.has(c.harness)) groups.set(c.harness, []);
-    groups.get(c.harness).push(c);
-  }
-  if (groups.size <= 1) return h('div', { class: 'cards' }, list.map(cardEl));
-  const rank = (k) => (order.indexOf(k) === -1 ? order.length : order.indexOf(k));
-  // One shared grid: a group spans as many columns as it has cards (up to a full row), so agents with one or two
-  // cards sit side by side instead of each leaving the rest of its row empty.
-  const cols = gridColumns();
-  return h('div', { class: 'cards grouped' }, [...groups].sort(([a], [b]) => rank(a) - rank(b)).map(([k, cards]) =>
-    h('div', { class: `agent-group span-${Math.min(cards.length, cols)}` },
-      h('h3', { class: 'agent-group-title', 'data-accent': laneOf(k).accent || null }, agentIcon(k, 'pill-icon'), nameBesideTag(k), acctBadge(k),
-        h('span', { class: 'gcount' }, String(cards.length))),
-      cards.map(cardEl))));
+function compactRow(c, inColumn) {
+  const asked = plain(c.lastPrompt).replace(/\s+/g, ' ').trim();
+  const said = rowSaid(c);
+  const waits = (needsYou(c) || c.needsApproval) && !c.closedAt;
+  const approve = inColumn && waits && c.needsApproval && cardActions(c).includes('approve') ? actionButton(c, 'approve') : null;
+  approve?.classList.add('row-approve');
+  const buttons = waits && !inColumn ? actionsRow(c, cardActions(c)) : null;
+  buttons?.classList.add('row-actions');
+  const main = h('button', { type: 'button', class: 'row-main', 'aria-expanded': inColumn ? null : 'false',
+    'aria-label': `${c.title}, ${HARNESS[c.harness]}, ${c.needsApproval ? 'needs approval' : STATUS_LABEL[c.status]}. ${inColumn ? 'Open' : 'Expand'}`,
+    onclick: () => (inColumn ? openCard(c) : toggleRow(c.id)) },
+  h('span', { class: 'row-head' }, agentIcon(c.harness), acctBadge(c.harness),
+    h('span', { class: 'row-title' }, c.title), statusPill(c)),
+  inColumn ? h('span', { class: 'row-where' }, c.readOnly ? `${c.readOnlyTag || 'Read-only'} · ${c.readOnly}` : folderName(c.cwd) || c.project) : null,
+  asked ? h('span', { class: 'row-line you' }, `You: ${asked}`) : null,
+  said ? h('span', { class: `row-line said${waits ? ' ends' : ''}` }, h('span', {}, said)) : null);
+  return h('article', { class: `card compact ${c.needsApproval ? 'approval' : c.status}`, 'data-id': c.id, 'data-agent': c.harness,
+    'data-kind': kindOf(c.harness), 'data-accent': laneOf(c.harness).accent || null }, main, approve, buttons);
 }
 
-// The board's card columns, as styles.css sets them (.cards): 1 on a phone, 2 from 760px, 3 from 1200px except
-// in the 4-per-screen layout (2).
-const GRID_QUERIES = [window.matchMedia('(min-width: 760px)'), window.matchMedia('(min-width: 1200px)')];
-function gridColumns() {
-  if (!GRID_QUERIES[0].matches) return 1;
-  return GRID_QUERIES[1].matches && document.documentElement.dataset.grid !== '4' ? 3 : 2;
+/** Computers: one column per status (Blocked, Review, Update, Running, Idle & done); the page scrolls. */
+function columnsBoard(cards) {
+  const foldDone = state.settings?.foldDone !== false && state.status !== 'done' && !state.q;
+  const byColumn = new Map(COLUMNS.map(([key]) => [key, []]));
+  let doneHidden = 0;
+  for (const c of newestFirst(cards)) {
+    const key = columnOf(c);
+    if (key === 'quiet' && c.status === 'done' && foldDone) { doneHidden++; continue; }
+    byColumn.get(key).push(c);
+  }
+  return h('div', { class: 'columns' }, COLUMNS.map(([key, title]) => {
+    const list = byColumn.get(key);
+    return h('section', { class: `column col-${key}`, 'aria-label': title },
+      h('h2', { class: 'column-head' }, title, h('span', { class: 'gcount' }, String(list.length))),
+      h('div', { class: 'column-body' },
+        list.length ? list.map((c) => compactRow(c, true)) : h('p', { class: 'note' }, 'Nothing here'),
+        key === 'quiet' && doneHidden ? h('p', { class: 'note' }, `${doneHidden} done hidden`) : null));
+  }));
 }
-for (const q of GRID_QUERIES) q.addEventListener('change', () => { if (state.data) render(); });
+
+/** Every Blocked / Review card, across projects and agents, in one list: what moved last is on top. */
+function needsSection(list) {
+  return h('section', { class: 'group needs-list', 'aria-label': 'Needs you' },
+    h('h2', { class: 'needs-title' }, 'Needs you', h('span', { class: 'gcount' }, String(list.length))),
+    h('div', { class: 'cards' }, list.map(listCard)));
+}
 
 const COUNT_WORDS = [['blocked', 'blocked'], ['review', 'review'], ['update', 'update'], ['working', 'running'], ['idle', 'idle'], ['done', 'done']];
 
@@ -1181,7 +1320,7 @@ function mainProject(project, inGroup, { cards, above }) {
   return h('section', { class: 'group', 'aria-label': project },
     h('h2', {}, head),
     above ? h('p', { class: 'note' }, `${above} waiting on you: in Needs you above.`) : null,
-    shown.length ? h('div', { class: 'cards' }, shown.map(cardEl)) : null,
+    shown.length ? h('div', { class: 'cards' }, shown.map(listCard)) : null,
     doneCount ? h('button', { type: 'button', class: 'ghost more', onclick: () => { state.openDone.add(project); render(); } }, `Show ${doneCount} done`) : null,
     !foldDone && state.openDone.has(project)
       ? h('button', { type: 'button', class: 'ghost more', onclick: () => { state.openDone.delete(project); render(); } }, 'Hide done') : null,
@@ -1213,7 +1352,7 @@ function projectSection(project, inGroup, main = null) {
   const doneCount = inGroup.length - shown.length;
   return h('section', { class: 'group', 'aria-label': project },
     h('h2', {}, head),
-    shown.length ? h('div', { class: 'cards' }, shown.map(cardEl)) : null,
+    shown.length ? h('div', { class: 'cards' }, shown.map(listCard)) : null,
     doneCount ? h('button', { type: 'button', class: 'ghost more', onclick: () => { state.openDone.add(project); render(); } }, `Show ${doneCount} done`) : null,
     !foldDone && state.openDone.has(project) && state.status !== 'done'
       ? h('button', { type: 'button', class: 'ghost more', onclick: () => { state.openDone.delete(project); render(); } }, 'Hide done') : null,
@@ -1223,6 +1362,7 @@ function projectSection(project, inGroup, main = null) {
 // ---------- sheets ----------
 function openSheet(title, ...content) {
   sheet.classList.remove('card-sheet'); // a card opened over the board is wide; every other sheet is not
+  $('sheetQuick').hidden = true; // the quick settings in the sheet's bar belong to Settings alone
   $('sheetTitle').textContent = title;
   sheetBody.replaceChildren(...content.flat().filter(Boolean));
   if (!sheet.open) sheet.showModal();
@@ -1270,7 +1410,7 @@ function confirmStep({ intro, preview, images = [], label = 'Send now', tone = '
   );
 }
 
-// ---------- agent menu (press and hold a pill) ----------
+// ---------- agent menu (the arrow on a pill) ----------
 // ---------- plan usage (lib/usage.js) ----------
 /** "Session 10% used · resets 6:10 PM · Week 4% used · resets Sat 12:59 PM", or '' when there is no reading. */
 function usageText(u) {
@@ -1337,7 +1477,7 @@ function laneInfo(key, lane) {
       h('dt', {}, 'On the board'), h('dd', {}, `${cards.length} sessions · ${count('blocked')} blocked · ${count('review')} to review · ${count('working')} running`),
       lane.usage ? [h('dt', {}, 'Plan usage'), h('dd', {}, usageText(lane.usage) || `No reading: ${lane.usage.why}`)] : null),
     h('div', { class: 'bubble' }, lane.reason),
-    runsInFolder(key)
+    runsInTmux(key)
       ? h('p', { class: 'note' }, `To answer ${lane.name} from here, start it with New chat on this board (it runs in tmux). Sessions started elsewhere are read-only.`) : null,
   ];
 }
@@ -1353,7 +1493,7 @@ function openAgentMenu(key) {
       h('button', { type: 'button', title: 'Its button and cards leave this board on this device (for screenshots). It keeps running.', onclick: () => {
         setHidden(key, true);
         sheet.close();
-        toast('Hidden on this device. Press and hold All to show it again.');
+        toast('Hidden on this device. Use the arrow on All to show it again.');
       } }, 'Hide from this board'),
       lane.canRestart ? h('button', { type: 'button', class: 'danger', onclick: () => openRestart(key) }, 'Restart gateway…') : null));
 }
@@ -1393,14 +1533,14 @@ function endHow(harness) {
 
 /** Defer: tell the agent to hold off (Esc first on a terminal menu) and move the card to Closed. Confirmed first. */
 function openDefer(c) {
-  const menu = !!c.pendingPrompt && runsInFolder(c.harness);
+  const menu = !!c.pendingPrompt && runsInTmux(c.harness);
   openSheet(`Defer · ${c.title}`, confirmStep({
     intro: `This tells ${HARNESS[c.harness]} to hold off${menu ? ' (Esc closes the menu on screen first)' : ''} and moves the card to Closed. It comes back when you write in this chat again, or when you tap Resume.`,
     preview: DEFER_TEXT,
     label: 'Defer',
     act: async () => {
       // The menu you saw: if the card shows a different one by now, the server presses nothing.
-      const { output } = await post('/api/defer', { id: c.id, confirm: true, expectPrompt: !!c.pendingPrompt, expectText: c.question?.expect || c.pendingPrompt || '' });
+      const { output } = await post('/api/defer', { id: c.id, confirm: true, seen: c.seen, expectPrompt: !!c.pendingPrompt, expectText: c.question?.expect || c.pendingPrompt || '' });
       sheet.close();
       toast(output);
       load();
@@ -1415,7 +1555,7 @@ function openResume(c) {
     preview: RESUME_TEXT,
     label: 'Resume', tone: 'go',
     act: async () => {
-      const { output } = await post('/api/resume', { id: c.id, confirm: true });
+      const { output } = await post('/api/resume', { id: c.id, confirm: true, seen: c.seen });
       sheet.close();
       toast(output);
       load();
@@ -1444,23 +1584,28 @@ function openClose(c) {
     } catch (e) { err.textContent = e.message; closeBtn.disabled = false; }
   });
   const endBtn = h('button', { type: 'button', class: 'danger', disabled: !c.canEnd }, `End chat in ${HARNESS[c.harness]}…`);
-  endBtn.addEventListener('click', () => openSheet(`End · ${c.title}`, confirmStep({
-    intro: `This ${endHow(c.harness)} It also closes the card here.`,
-    label: 'End chat', tone: 'danger',
-    back: () => openClose(c),
-    act: async () => {
-      const { output } = await post('/api/close', { id: c.id, mode: 'end', confirm: true });
-      sheet.close();
-      toast(output || 'Ended');
-      setTimeout(load, 1500);
-    },
-  })));
+  endBtn.addEventListener('click', () => openEnd(c, () => openClose(c)));
   openSheet(`Close · ${c.title}`,
     h('p', {}, h('b', {}, 'Close on this board'), ' hides this card. Nothing is sent to the agent, and the card comes back by itself if the chat has new activity. Find closed cards under the “Closed” filter.'),
     h('p', {}, h('b', {}, `End chat in ${HARNESS[c.harness]}`), ` ${endHow(c.harness)}`),
     c.canEnd ? null : h('p', { class: 'note' }, c.status === 'done' ? 'This chat has already ended.' : (c.status === 'working' ? 'The agent is working right now.' : (c.replyBlockedReason || 'The board cannot reach this chat to end it.')) + ' You can still close it on this board.'),
     err,
     h('div', { class: 'menu-list' }, closeBtn, endBtn));
+}
+
+/** End the chat in its agent: says how, and does it only on the confirm button. `back`: where Back leads (else Cancel). */
+function openEnd(c, back) {
+  openSheet(`End · ${c.title}`, confirmStep({
+    intro: `This ${endHow(c.harness)} It also closes the card here.`,
+    label: 'End chat', tone: 'danger',
+    back,
+    act: async () => {
+      const { output } = await post('/api/close', { id: c.id, mode: 'end', confirm: true });
+      sheet.close();
+      toast(output || 'Ended');
+      setTimeout(load, 1500);
+    },
+  }));
 }
 
 // ---------- details ----------
@@ -1541,7 +1686,7 @@ const continued = new Map(); // card id -> when its Continue went
 
 /** Send the Continue message to one chat. */
 function sendContinue(c) {
-  return post('/api/action', { id: c.id, kind: 'reply', text: CONTINUE_TEXT, confirm: true, expectPrompt: false, expectText: '' });
+  return post('/api/action', { id: c.id, kind: 'reply', text: CONTINUE_TEXT, confirm: true, expectPrompt: false, expectText: '', seen: c.seen });
 }
 
 /**
@@ -1658,11 +1803,12 @@ function openReview(c) {
 // ---------- Ask Agent ----------
 /** Agents the board can use right now (connected, and not hidden on this device). */
 function connectedAgents() {
-  return Object.entries(state.data.lanes || {}).filter(([k, l]) => l.connected && !isHidden(k)).map(([k]) => k);
+  // A lane of existing threads (Slack) can't answer a side question or take a handoff.
+  return Object.entries(state.data.lanes || {}).filter(([k, l]) => l.connected && !l.threadsOnly && !isHidden(k)).map(([k]) => k);
 }
 
 function openAsk(c) {
-  const agents = connectedAgents();
+  const agents = connectedAgents().filter((k) => state.data.lanes[k].canAsk !== false); // some agents offer no read-only question
   const select = h('select', { 'aria-label': 'Agent to ask' },
     agents.map((k) => h('option', { value: k, selected: k === c.harness }, `${HARNESS[k]}${k === c.harness ? ' (owns this session)' : ''}`)));
   const sideRadio = h('input', { type: 'radio', name: 'askMode', value: 'side', checked: true });
@@ -1732,7 +1878,7 @@ function askInSession(c, q, out) {
     back: () => out.replaceChildren(),
     act: async () => {
       const sentAt = Date.now() - 5000;
-      const res = await post('/api/action', { id: c.id, kind: 'reply', text: q, confirm: true, expectPrompt: false, expectText: '' });
+      const res = await post('/api/action', { id: c.id, kind: 'reply', text: q, confirm: true, expectPrompt: false, expectText: '', seen: c.seen });
       if (res.output) { out.replaceChildren(h('div', { class: 'bubble' }, h('span', { class: 'who' }, HARNESS[c.harness]), res.output)); return; }
       out.replaceChildren(h('p', { class: 'muted' }, `Sent. Waiting for ${HARNESS[c.harness]}'s reply…`));
       for (let i = 0; i < 45 && sheet.open; i++) {
@@ -1754,7 +1900,7 @@ function openHandoff(c) {
   const folders = [...(c.cwd ? [{ label: `This session's folder · ${folderName(c.cwd)}`, path: c.cwd }] : []), ...(state.data.folders || []).filter((f) => f.path !== c.cwd)];
   const folder = h('select', { 'aria-label': 'Folder to work in' }, folders.map((f) => h('option', { value: f.path }, f.label)));
   const folderField = h('label', { class: 'field' }, h('span', {}, 'Folder'), folder);
-  const needsFolder = () => runsInFolder(to.value); // every Claude Code account, and Codex
+  const needsFolder = () => runsInFolder(to.value); // every Claude Code account, Codex and Muse Code
   const sync = () => { folderField.hidden = !needsFolder(); };
   to.addEventListener('change', sync);
   const ta = h('textarea', { 'aria-label': 'Task for the new owner', placeholder: 'What should it do? e.g. Finish the pricing page, then run the tests.' });
@@ -1775,7 +1921,7 @@ function openHandoff(c) {
       label: 'Hand off now',
       back: () => openHandoff(c),
       act: async () => {
-        const { record } = await post('/api/handoff', { id: c.id, to: target, task, folder: cwd, confirm: true });
+        const { record } = await post('/api/handoff', { id: c.id, to: target, task, folder: cwd, confirm: true, seen: c.seen });
         sheet.close();
         toast(record.notified ? `Handed off to ${HARNESS[target]}` : `Handed off to ${HARNESS[target]}; ${HARNESS[c.harness]} could not be told to stop`);
         setTimeout(load, 1500);
@@ -1844,10 +1990,11 @@ function openDelegate(c, draft = '') {
 }
 
 /** The helper finished: check its report, then send it to the chat that asked (as your reply). */
-function openSendResult(c, draft = '') {
+function openSendResult(c, draft = '', shown = null) {
   const d = c.delegation;
   const fromName = HARNESS[d.from.harness];
-  const from = (state.allCards || []).find((x) => x.id === d.from.id); // even when its agent is hidden on this device
+  // The asking chat as this sheet shows it (kept through Back): a send is bound to exactly this card.
+  const from = shown || (state.allCards || []).find((x) => x.id === d.from.id); // even when its agent is hidden on this device
   const ta = h('textarea', { 'aria-label': `Result for ${fromName}` });
   ta.value = draft || d.result;
   const copy = h('button', { type: 'button', onclick: () => navigator.clipboard?.writeText(ta.value).then(() => toast('Copied')).catch(() => toast('Copy not available here')) }, 'Copy');
@@ -1860,7 +2007,12 @@ function openSendResult(c, draft = '') {
   const form = h('div', {},
     h('p', { class: 'muted' }, `${HARNESS[c.harness]}'s report for ${fromName} “${d.from.title}”. Edit it if you like; it is sent as your reply.`),
     d.resultFound ? null : h('p', { class: 'note' }, `${HARNESS[c.harness]} didn't mark a RESULT section, so this is the end of its last reply.`),
-    ta, err, h('div', { class: 'row' }, copy, next));
+    ta,
+    // A chat others can write in (it carries a fingerprint): show where it stands now, since the send is tied to it.
+    from?.seen ? h('p', { class: 'muted' }, `Where “${d.from.title}” stands now:`) : null,
+    from?.seen ? h('div', { class: 'bubble' }, h('span', { class: 'who' }, fromName), from.lastReply || from.lastPrompt || '(nothing yet)') : null,
+    from?.seen && from.note ? h('p', { class: 'note' }, from.note) : null,
+    err, h('div', { class: 'row' }, copy, next));
   next.addEventListener('click', () => {
     const text = ta.value.trim();
     if (!text) { err.textContent = 'Type a message first.'; return; }
@@ -1868,9 +2020,9 @@ function openSendResult(c, draft = '') {
       intro: `This sends the message below to ${fromName} chat “${d.from.title}”. The agent will act on it.`,
       preview: text,
       label: `Send to ${fromName}`,
-      back: () => openSendResult(c, text),
+      back: () => openSendResult(c, text, from),
       act: async () => {
-        await post('/api/delegate/result', { id: c.id, text, confirm: true });
+        await post('/api/delegate/result', { id: c.id, text, confirm: true, seen: from?.seen });
         sheet.close();
         toast(`Result sent to ${fromName}`);
         setTimeout(load, 1500);
@@ -1884,26 +2036,84 @@ function openSendResult(c, draft = '') {
 /** A terminal approval menu (tmux) needs the full screen shown; a structured request (Hermes) is complete as is. */
 function isMenu(c) { return !!c.pendingPrompt && c.approvalStyle !== 'request'; }
 
-function openConfirmApprove(c) {
-  const preview = !c.pendingPrompt ? 'Approved. Go ahead.'
-    : isMenu(c) ? `Press “Yes” on this approval menu:\n\n${c.pendingPrompt}`
-      : `Approve this request once (it will ask again next time):\n\n${c.pendingPrompt}`;
-  openSheet(`Approve · ${c.title}`, confirmBlock(c, 'approve', preview, ''), isMenu(c) ? fullScreen(c) : null);
+/** What an approval menu asks, as short as it can be told: the request itself (what would run, then the question)
+ *  when the card could pick it out of the screen, else the menu as it stands on screen. */
+function approvalSummary(c) {
+  return c.request?.ask ? [c.request.detail, c.request.ask].filter(Boolean).join('\n\n') : c.pendingPrompt;
 }
 
-/** For menu approvals: the whole terminal screen, so nothing above the menu is hidden. */
+/**
+ * The menu as the card read it, without its option rows and footer: they are shown as the choices instead. The
+ * options are the last numbered list on the screen, so a "1." inside the request itself is never taken for them, and
+ * the note that earlier lines were cut stays.
+ */
+function menuWithoutOptions(c) {
+  const lines = String(c.pendingPrompt || '').split('\n');
+  const at = lines.findLastIndex((l) => /^\s*[❯›]?\s*1[.)]\s/.test(l));
+  return (at === -1 ? lines : lines.slice(0, at)).join('\n').trim();
+}
+
+/** `option`: one of the menu's other "Yes…" rows (card.approveOptions) to press in place of the plain Yes. */
+function openConfirmApprove(c, option = null) {
+  const menu = isMenu(c);
+  const rows = menu ? c.approveOptions || [] : [];
+  // A permission menu with more than one way to say yes: the ways as a multiple choice, each row in the menu's own
+  // words and in full. The screen is folded away only when the card could pick the request out of it.
+  if (rows.length) {
+    let picked = option ? option.index : -1;
+    const group = h('div', { class: 'question approve-options', role: 'radiogroup', 'aria-label': 'How to approve' });
+    const all = [{ index: -1, label: c.approveYes || 'Yes' }, ...rows];
+    // The buttons are built once and marked in place, so the one you pressed keeps the keyboard focus.
+    const buttons = all.map((o) => h('button', { type: 'button', role: 'radio', class: 'opt', onclick: () => { picked = o.index; paint(); } },
+      h('span', { class: 'opt-label' }, o.label)));
+    const paint = () => buttons.forEach((b, i) => {
+      b.setAttribute('aria-checked', String(all[i].index === picked));
+      b.classList.toggle('picked', all[i].index === picked);
+    });
+    paint();
+    group.append(...buttons);
+    const body = menuWithoutOptions(c);
+    const step = confirmBlock(c, 'approve', c.request?.ask ? approvalSummary(c) : body, '', undefined, [], () => rows.find((o) => o.index === picked) || null);
+    step.querySelector('.confirm').after(group);
+    openSheet(`Approve · ${c.title}`, step, fullScreen(c));
+    return;
+  }
+  const preview = !c.pendingPrompt ? 'Approved. Go ahead.'
+    : menu ? `Press “${option ? option.label : 'Yes'}” on this approval menu:\n\n${approvalSummary(c)}`
+      : `Approve this request once (it will ask again next time):\n\n${c.pendingPrompt}`;
+  openSheet(`Approve · ${c.title}`, confirmBlock(c, 'approve', preview, '', undefined, [], option), menu ? fullScreen(c) : null);
+}
+
+/**
+ * For terminal menus: the whole terminal screen, so nothing above the menu is hidden. It is folded away when the
+ * card already tells what the menu asks (the request or the question was read off the screen), so the confirm step
+ * stays short; one tap opens it. When the card could not read the menu, it is shown open: read it before you answer.
+ * It opens at its end, where the menu is.
+ */
 function fullScreen(c) {
-  const box = h('div', {}, h('p', { class: 'muted' }, 'Loading the full terminal screen…'));
-  api(`/api/messages?id=${encodeURIComponent(c.id)}`)
-    .then(({ screen }) => box.replaceChildren(
-      h('h3', {}, 'Full terminal screen (last 80 lines) — read before approving'),
-      h('pre', { class: 'screen' }, screen || '(empty)')))
-    .catch((e) => box.replaceChildren(h('p', { class: 'error' }, `Could not load the full screen: ${e.message}. Check the terminal before approving.`)));
-  return box;
+  const told = !!c.request?.ask || (!!c.question && !c.question.unsupported);
+  const body = h('div', {}, h('p', { class: 'muted' }, 'Loading the full terminal screen…'));
+  let loaded = false;
+  const fill = () => {
+    if (loaded) return;
+    loaded = true;
+    api(`/api/messages?id=${encodeURIComponent(c.id)}`)
+      .then(({ screen }) => {
+        const pre = h('pre', { class: 'screen', tabindex: '0', 'aria-label': 'Terminal screen' }, screen || '(empty)');
+        body.replaceChildren(pre);
+        pre.scrollTop = pre.scrollHeight;
+      })
+      .catch((e) => body.replaceChildren(h('p', { class: 'error' }, `Could not load the full screen: ${e.message}. Check the terminal before approving.`)));
+  };
+  const fold = h('details', { class: 'screen-fold' },
+    h('summary', {}, told ? 'Full terminal screen (last 80 lines)' : 'Full terminal screen (last 80 lines): read before you answer'), body);
+  fold.addEventListener('toggle', () => { if (fold.open) fill(); });
+  if (!told) { fold.open = true; fill(); }
+  return fold;
 }
 
 const CONFIRM_LABEL = { approve: 'Approve', changes: 'Send changes', reply: 'Send reply' };
-function confirmBlock(c, kind, preview, text, back, images = []) {
+function confirmBlock(c, kind, preview, text, back, images = [], optionOrGetter = null) {
   return confirmStep({
     label: CONFIRM_LABEL[kind] || 'Send now',
     tone: kind === 'approve' ? 'go' : '',
@@ -1914,8 +2124,9 @@ function confirmBlock(c, kind, preview, text, back, images = []) {
     images,
     back,
     act: async () => {
-      const res = await post('/api/action', { id: c.id, kind, text, confirm: true, expectPrompt: !!c.pendingPrompt, expectText: c.pendingPrompt || '',
-        ...(images.length ? { images: images.map((i) => i.id) } : {}) });
+      const option = typeof optionOrGetter === 'function' ? optionOrGetter() : optionOrGetter;
+      const res = await post('/api/action', { id: c.id, kind, text, confirm: true, expectPrompt: !!c.pendingPrompt, expectText: c.pendingPrompt || '', seen: c.seen,
+        ...(images.length ? { images: images.map((i) => i.id) } : {}), ...(option ? { option: option.index } : {}) });
       if (res.output) {
         // A slash command the agent answered right away (Hermes): show what it printed.
         openSheet(`${text.split(/\s/)[0]} · ${HARNESS[c.harness]}`, h('div', { class: 'bubble' }, res.output), h('button', { type: 'button', onclick: () => sheet.close() }, 'Close'));
@@ -2152,9 +2363,11 @@ function agentsSettings(setupP) {
           v.note ? h('p', { class: 'note' }, v.note) : null,
           h('div', { class: 'agent-set-right' },
             hasModel ? h('label', { class: 'model-field' }, h('span', {}, 'New chat model'), model) : null,
-            h('button', { type: 'button', class: 'ghost', onclick: () => openAgentPaths(s, a) }, a.kind === 'claude' ? 'Edit…' : 'Paths…'),
+            h('button', { type: 'button', class: 'ghost', onclick: () => openAgentPaths(s, a) }, a.kind === 'claude' || a.kind === 'acp' ? 'Edit…' : a.kind === 'slack' ? 'Agents, token and channels…' : 'Paths…'),
             check),
-        ] : null);
+          // Slack is set up here even while it is off: storing its token is what switches it on.
+        ] : a.kind === 'slack' ? h('div', { class: 'agent-set-right' },
+          h('button', { type: 'button', class: 'ghost', onclick: () => openAgentPaths(s, a) }, 'Set up…')) : null);
       return { a, on, model, row };
     });
     const save = h('button', { type: 'button', class: 'primary' }, 'Save agent changes…');
@@ -2162,15 +2375,18 @@ function agentsSettings(setupP) {
       // Only what changed goes, so a phone saving its switches never touches a default model.
       const changes = {};
       const claude = [];
+      const acp = [];
       for (const { a, on, model } of rows) {
         const c = {};
         if (on.checked !== a.enabled) c.enabled = on.checked;
         if (model && local && model.value.trim() !== a.model) c.model = model.value.trim();
         if (!Object.keys(c).length) continue;
         if (a.kind === 'claude') claude.push({ id: a.key, ...c });
+        else if (a.kind === 'acp') acp.push({ id: a.key, ...c });
         else (changes.agents ||= {})[a.key] = c;
       }
       if (claude.length) (changes.agents ||= {}).claude = claude;
+      if (acp.length) (changes.agents ||= {}).acp = acp;
       if (!Object.keys(changes).length) { toast('Nothing changed'); return; }
       saveSetupChanges('Save agent changes', changes, 'This saves the agent changes');
     });
@@ -2179,7 +2395,8 @@ function agentsSettings(setupP) {
       h('div', { class: 'row set-actions' },
         h('button', { type: 'button', class: 'ghost', onclick: () => openWelcome() }, 'Setup guide…'),
         h('button', { type: 'button', class: 'ghost', onclick: () => openDetect() }, 'Detect agents…'),
-        local ? h('button', { type: 'button', class: 'ghost', onclick: () => openClaudeAccount(s, null) }, 'Add a Claude account…') : null),
+        local ? h('button', { type: 'button', class: 'ghost', onclick: () => openClaudeAccount(s, null) }, 'Add a Claude account…') : null,
+        local ? h('button', { type: 'button', class: 'ghost', onclick: () => openAcpAgent(s, null) }, 'Add another agent…') : null),
       ...rows.map((r) => r.row),
       h('p', { class: 'note' }, `Switching an agent off takes it off the board on every device; its chats are not touched. The New chat model is used when the board starts a chat (empty: the agent's own default; /model still changes it inside a chat).${local ? '' : ' Models and paths can only be changed on the computer AgentHub runs on.'}`),
       save);
@@ -2476,6 +2693,8 @@ const PATH_LABELS = {
   hermes: [['dashboardUrl', 'Dashboard address', 'http://127.0.0.1:9119'], ['launcher', 'Launcher', '~/.hermes/…/bin/hermes'], ['kanbanRoot', 'Kanban folder', '~/.hermes/kanban/boards']],
   openclaw: [['bin', 'Command', '~/.openclaw/bin/openclaw'], ['port', 'Gateway port', '18789']],
   codex: [['command', 'Command', 'codex'], ['sessionsDir', 'Sessions folder', '~/.codex/sessions']],
+  muse: [['command', 'Command', 'muse']],
+  slack: [['channels', 'Channels to read (besides your direct messages with bots)', '#agents, #ops']],
 };
 // An account's colour: it tints its tag badge (the stored names are older, kept so existing setups still work).
 const ACCENT_NAMES = { '': 'Standard (grey)', 'green-purple': 'Green', 'blue-yellow': 'Blue' };
@@ -2485,19 +2704,150 @@ const computerOnlyNote = () => h('p', { class: 'note' }, 'These can only be chan
 
 function openAgentPaths(s, a) {
   if (a.kind === 'claude') { openClaudeAccount(s, a); return; }
+  if (a.kind === 'acp') { openAcpAgent(s, a); return; }
   const local = s.fromThisComputer;
   const fields = PATH_LABELS[a.kind].map(([key, label, ph]) => ({ key, input: pathInput(a.paths[key], label, ph, local), label }));
   const save = h('button', { type: 'button', class: 'primary', disabled: !local }, 'Save…');
+  const agentsPick = a.kind === 'slack' ? slackAgentsPick(s, a) : null;
   save.addEventListener('click', () => {
     const c = {};
     for (const f of fields) if (f.input.value.trim() !== String(a.paths[f.key] ?? '')) c[f.key] = f.input.value.trim();
+    const picked = agentsPick?.picked();
+    if (picked && picked.join() !== [...a.paths.bots].sort().join()) c.bots = picked;
     if (!Object.keys(c).length) { toast('Nothing changed'); return; }
-    saveSetupChanges(`${a.label} paths`, { agents: { [a.key]: c } }, `This saves ${a.label}'s paths`);
+    const chosen = c.bots ? ` (your agents in Slack will be: ${agentsPick.pickedNames().join(', ') || 'none'}; only these bots become cards)` : '';
+    saveSetupChanges(`${a.label} ${a.kind === 'slack' ? 'settings' : 'paths'}`, { agents: { [a.key]: c } }, `This saves ${a.label}'s ${a.kind === 'slack' ? 'settings' : 'paths'}${chosen}`);
   });
-  openSheet(`${a.label} · paths`,
-    local ? h('p', { class: 'muted' }, 'Where AgentHub finds this agent. Each one is checked on this computer before it is saved.') : computerOnlyNote(),
+  openSheet(`${a.label} · ${a.kind === 'slack' ? 'settings' : 'paths'}`,
+    a.kind === 'slack' ? slackTokenBox(s, a) : null,
+    local ? (a.kind === 'slack' ? null : h('p', { class: 'muted' }, 'Where AgentHub finds this agent. Each one is checked on this computer before it is saved.')) : computerOnlyNote(),
+    agentsPick?.box,
     ...fields.map((f) => h('label', { class: 'nc-field' }, h('span', {}, f.label), f.input)),
     h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => openSettings() }, 'Back'), save));
+}
+
+/**
+ * Which Slack bots are your agents: a tick box for each bot in the workspace. Only ticked bots become cards, so an
+ * app that only posts notifications never shows up unless you choose it. `picked()` is the ticked ids, sorted, or
+ * null while the list could not be read (so saving never clears the choice by accident).
+ */
+function slackAgentsPick(s, a) {
+  const local = s.fromThisComputer;
+  const list = h('div', { class: 'slack-bots' }, h('p', { class: 'muted' }, a.hasToken ? 'Reading the bots in your workspace…' : 'Store a token first; the bots in your workspace are listed here after that.'));
+  let boxes = null;
+  if (a.hasToken) {
+    api('/api/slack-bots').then(({ bots }) => {
+      const chosen = new Set(a.paths.bots);
+      // A ticked bot Slack no longer lists stays visible, so it can be unticked.
+      const rows = [...bots, ...a.paths.bots.filter((id) => !bots.some((b) => b.id === id)).map((id) => ({ id, name: `${id} (no longer in Slack)`, dm: false }))];
+      boxes = rows.map((b) => ({ id: b.id, input: h('input', { type: 'checkbox', checked: chosen.has(b.id), disabled: !local }), name: b.name, dm: b.dm }));
+      list.replaceChildren(...(boxes.length
+        ? boxes.map((b) => h('label', { class: 'set-toggle' }, b.input, h('span', {}, b.name), h('code', { class: 'muted' }, ` ${b.id}`), b.dm ? h('em', { class: 'muted' }, ' · you have a direct message with it') : null))
+        : [h('p', { class: 'muted' }, 'No bots found in this workspace yet. Add your agent to Slack, then open this again.')]));
+    }).catch((e) => { list.replaceChildren(h('p', { class: 'error', role: 'alert' }, `The bots could not be read: ${e.message}`)); });
+  }
+  return {
+    box: h('div', {}, h('p', { class: 'muted' }, 'Your agents in Slack. Only the bots you tick become cards; tick them, then Save.'), list),
+    picked: () => (boxes ? boxes.filter((b) => b.input.checked).map((b) => b.id).sort() : null),
+    // The ticked bots as "name (id)", for the confirmation: two bots can share a display name, the id can't.
+    pickedNames: () => (boxes ? boxes.filter((b) => b.input.checked).map((b) => `${b.name} (${b.id})`) : []),
+  };
+}
+
+// The Slack app the lane needs, as a manifest to paste into Slack: read the conversations you are in, look up names,
+// and post as you. These are the scopes docs/agents.md lists.
+const SLACK_SCOPES = ['channels:history', 'groups:history', 'im:history', 'mpim:history', 'channels:read', 'groups:read', 'im:read', 'mpim:read', 'users:read', 'chat:write'];
+// JSON, because that is the tab Slack's manifest box opens on.
+const SLACK_MANIFEST = JSON.stringify({
+  display_information: { name: 'AgentHub' },
+  oauth_config: { scopes: { user: SLACK_SCOPES } },
+  settings: { org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false },
+}, null, 2);
+
+/**
+ * Slack's token: how to get one, a box to paste it into, and Remove. The token goes to this computer's AgentHub only,
+ * is checked with Slack before it is kept, and is never shown again. On another device the box is not offered.
+ */
+function slackTokenBox(s, a) {
+  const local = s.fromThisComputer;
+  const status = h('p', { class: 'muted' }, a.hasToken ? 'A Slack token is stored on this computer. Paste a new one to replace it.' : 'No Slack token yet. The Slack lane stays off until one is stored.');
+  if (!local) return h('div', {}, status, h('p', { class: 'note' }, 'The token can only be set on the computer AgentHub runs on: open AgentHub there, or run npm run set-slack-token.'));
+  const input = h('input', { type: 'password', class: 'path-input', placeholder: 'xoxp-…', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', 'aria-label': 'Slack token' });
+  const err = h('p', { class: 'error', role: 'alert' });
+  const store = h('button', { type: 'button', class: 'primary' }, 'Check and save…');
+  store.addEventListener('click', () => {
+    const token = input.value.trim();
+    if (!/^xox[pb]-/.test(token)) { err.textContent = 'Paste the User OAuth Token from your Slack app (it starts with xoxp-).'; return; }
+    openSheet('Slack token', confirmStep({
+      intro: 'This checks the token with Slack, stores it on this computer (readable only by you), switches the Slack lane on and restarts AgentHub. The token can read every Slack conversation you are in, so treat it like a password.',
+      label: 'Check, save and restart',
+      back: () => openAgentPaths(s, a),
+      act: async () => {
+        const res = await post('/api/slack-token', { token, confirm: true });
+        afterSave(res, `Saved. Reading Slack as ${res.user} in ${res.team}.${res.bot ? ' This is a bot token: replies will come from the bot, and many agents ignore other bots.' : ''}`);
+      },
+    }));
+  });
+  const remove = a.hasToken ? h('button', { type: 'button', class: 'danger', onclick: () => openSheet('Remove the Slack token', confirmStep({
+    intro: 'This removes the stored Slack token from this computer, switches the Slack lane off and restarts AgentHub. Nothing in Slack is changed; to cancel the token itself, remove the app in Slack.',
+    label: 'Remove and restart', tone: 'danger',
+    back: () => openAgentPaths(s, a),
+    act: async () => { afterSave(await post('/api/slack-token', { token: '', confirm: true }), 'Removed.'); },
+  })) }, 'Remove the token…') : null;
+  return h('div', {},
+    status,
+    h('details', {}, h('summary', {}, 'How to get a token'),
+      h('ol', {},
+        h('li', {}, 'In Slack, go to api.slack.com/apps → Create New App → Paste a manifest, and pick your workspace.'),
+        h('li', {}, 'Stay on the JSON tab, delete everything in the box and paste the manifest below, then Continue and Create. The name is only a label for you: your replies still post as you.'),
+        h('li', {}, 'Open OAuth & Permissions, press Install to your workspace and allow it.'),
+        h('li', {}, 'Copy the User OAuth Token on that page (it starts with xoxp-) and paste it below.')),
+      h('pre', { class: 'bubble' }, SLACK_MANIFEST),
+      h('button', { type: 'button', onclick: () => navigator.clipboard?.writeText(SLACK_MANIFEST).then(() => toast('Copied')).catch(() => toast('Copy not available here')) }, 'Copy the manifest')),
+    h('label', { class: 'nc-field' }, h('span', {}, 'Slack token'), input),
+    err,
+    h('div', { class: 'row' }, store, remove));
+}
+
+/**
+ * An agent that speaks the Agent Client Protocol (Cursor's `agent acp`, Goose, Gemini CLI, OpenCode, ...): edit one
+ * (`a`), or add a new one (`a` null). Computer only. The board starts the agent itself, runs it in the folder you pick
+ * for each chat, and every request it makes for permission comes to you.
+ */
+function openAcpAgent(s, a) {
+  const local = s.fromThisComputer;
+  const p = a?.paths || { command: '', args: '' };
+  const name = pathInput(a?.label || '', 'Name', 'e.g. Cursor', local);
+  const command = pathInput(p.command, 'Command', 'e.g. agent', local);
+  const args = pathInput(p.args, 'Arguments', 'e.g. acp', local);
+  const save = h('button', { type: 'button', class: 'primary', disabled: !local }, a ? 'Save…' : 'Add…');
+  save.addEventListener('click', () => {
+    const now = { label: name.value.trim(), command: command.value.trim(), args: args.value.trim() };
+    if (!a) { saveSetupChanges('Add an agent', { agents: { addAcp: now } }, `This adds ${now.label || 'the agent'}`); return; }
+    const before = { label: a.label, ...p };
+    const c = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== before[k]));
+    if (!Object.keys(c).length) { toast('Nothing changed'); return; }
+    saveSetupChanges(a.label, { agents: { acp: [{ id: a.key, ...c }] } }, `This saves ${a.label}`);
+  });
+  const remove = a && local ? h('button', { type: 'button', class: 'danger', onclick: () => openSheet(`Remove ${a.label}`, confirmStep({
+    intro: `This removes ${a.label} from the board and restarts AgentHub. Its own chats are not touched; add it again any time.`,
+    label: 'Remove and restart', tone: 'danger',
+    back: () => openAcpAgent(s, a),
+    act: async () => { afterSave(await post('/api/setup', { changes: { agents: { removeAcp: [a.key] } }, confirm: true }), 'Removed.'); },
+  })) }, 'Remove this agent…') : null;
+  openSheet(a ? `${a.label} · agent` : 'Add another agent',
+    local ? h('p', { class: 'muted' }, 'For an agent that speaks the Agent Client Protocol. AgentHub starts it with the command below and works with it in the folder you pick for each chat.') : computerOnlyNote(),
+    local ? h('details', {}, h('summary', {}, 'What to type, and what it can do'),
+      h('ul', {},
+        h('li', {}, 'Cursor: command ', h('code', {}, 'agent'), ', arguments ', h('code', {}, 'acp'), '. Sign in once first by running ', h('code', {}, 'agent login'), ' in a terminal.'),
+        h('li', {}, 'Goose: command ', h('code', {}, 'goose'), ', arguments ', h('code', {}, 'acp'), '. Others (Gemini CLI, OpenCode…): see the agent\'s own docs for its ACP or "Agent Client Protocol" mode.'),
+        h('li', {}, 'You start chats from the board (New chat). AgentHub shows those, and an agent\'s older chats only if it can list them.'),
+        h('li', {}, 'Every permission the agent asks for comes to you as a card. A chat open in the agent\'s own terminal can\'t be answered from here.'))) : null,
+    h('label', { class: 'nc-field' }, h('span', {}, 'Name'), name),
+    h('label', { class: 'nc-field' }, h('span', {}, 'Command'), command),
+    h('label', { class: 'nc-field' }, h('span', {}, 'Arguments'), args),
+    h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => openSettings() }, 'Back'), save),
+    remove);
 }
 
 /** A Claude Code account: edit one (`a`), or add a new one (`a` null). Computer only. */
@@ -2598,8 +2948,9 @@ async function openSettings() {
   })));
 
   const setupP = api('/api/setup');
+  // Agents comes last: it fills in after the sheet opens (versions, health) and grows as it does, so it does that
+  // below everything else, where nothing gets pushed down under your finger.
   openSheet('Settings',
-    settingsGroup('agents', 'Agents', 'On or off, health, versions, New chat models, paths', agentsSettings(setupP)),
     settingsGroup('board', 'Board', 'Time window, folding, light or dark, which agents this device shows',
       h('label', { class: 'nc-field' }, h('span', {}, 'Default time window'), age),
       toggle('foldDone', 'Fold finished chats inside each project'),
@@ -2615,7 +2966,9 @@ async function openSettings() {
     settingsGroup('phone', 'Phone access', 'Where to open AgentHub; Tailscale; home Wi-Fi', phoneAccessSettings(setupP)),
     settingsGroup('security', 'Security', 'Change the PIN',
       h('form', { class: 'set-pin', onsubmit: (ev) => { ev.preventDefault(); changePin.click(); } }, cur, next, again, changePin)),
-    settingsGroup('service', 'AgentHub', 'Restart the board', restartBoard));
+    settingsGroup('service', 'AgentHub', 'Restart the board', restartBoard),
+    settingsGroup('agents', 'Agents', 'On or off, health, versions, New chat models, paths', agentsSettings(setupP)));
+  $('sheetQuick').hidden = false;
 }
 
 // ---------- New chat ----------
@@ -2630,7 +2983,7 @@ const listNames = (keys) => {
  * message, confirm. Every chosen agent gets its own new chat with the same first message. */
 function openNewChat(draft = {}) {
   const lanes = state.data?.lanes || {};
-  const keys = Object.keys(HARNESS).filter((k) => !isHidden(k));
+  const keys = Object.keys(HARNESS).filter((k) => !isHidden(k) && !lanes[k]?.threadsOnly && k !== 'slack');
   const wanted = (draft.agents || []).filter((k) => lanes[k]?.connected && !isHidden(k));
   const first = keys.find((k) => lanes[k]?.connected);
   if (!first) { toast('No agent is connected right now'); return; }
@@ -2660,7 +3013,7 @@ function openNewChat(draft = {}) {
     const inFolder = agents.filter(runsInFolder);
     chosenLine.textContent = agents.length > 1 ? `${agents.length} new chats: ${listNames(agents)}` : listNames(agents);
     const keep = folderSel.value || draft.folder || '';
-    // Claude Code / Codex: no default folder, you pick one ("Pick a folder…" is refused if left).
+    // Claude Code / Codex / Muse Code: no default folder, you pick one ("Pick a folder…" is refused if left).
     const opts = [inFolder.length ? ['', 'Pick a folder…'] : ['', 'No folder (general chat)'], ...folders.map((f) => [f.path, f.label])];
     folderSel.replaceChildren(...opts.map(([v, label]) => h('option', { value: v }, label)));
     if (opts.some(([v]) => v === keep)) folderSel.value = keep;
@@ -2725,19 +3078,21 @@ function openCompose(c, kind, prefill = '', startImages = []) {
   const ta = h('textarea', { 'aria-label': kind === 'changes' ? 'What should change' : 'Reply', placeholder: kind === 'changes' ? 'What should change?' : `Type or dictate your reply… (type / for ${HARNESS[c.harness]} commands)` });
   ta.value = prefill;
   // Suggested reply on request: the box opens empty, and "Suggest a reply" asks for the reply you'd most
-  // likely send (one model call, only when pressed). It fills an empty box; if you already typed, it is offered below
-  // with "Use it", so your own words are never overwritten. Nothing is sent without your review.
-  // Offered on any card where the agent spoke last and waits: Blocked, Review, or an Update.
+  // likely send (one model call, only when pressed). It fills an empty box; if you already typed, your words go along
+  // and the suggestion is built on them, offered below with "Use it", so they are never overwritten. Nothing is sent
+  // without your review.
+  // Offered on every reply box of a chat you can reply to, whatever its status.
   const hint = h('p', { class: 'note suggest-note' });
   const useSuggestion = (text) => { ta.value = text; hint.textContent = 'Suggested reply: edit it or send as is.'; ta.focus(); };
-  const suggestBtn = kind === 'reply' && c.canReply && (needsYou(c) || c.status === 'update')
+  const suggestBtn = kind === 'reply' && c.canReply
     ? h('button', { type: 'button', class: 'suggest-btn accent-btn', title: 'Ask for the reply you would most likely send (uses a little of your AI usage)' }, icon('sparkle'), h('span', {}, 'Suggest a reply'))
     : null;
   suggestBtn?.addEventListener('click', async () => {
     suggestBtn.disabled = true;
     hint.textContent = 'Suggesting a reply…';
     try {
-      const { suggestion } = await post('/api/suggest', { id: c.id });
+      const draft = ta.value.trim();
+      const { suggestion } = await post('/api/suggest', { id: c.id, ...(draft ? { draft } : {}) });
       if (!suggestion) hint.textContent = 'No suggestion this time.';
       else if (!ta.value.trim()) useSuggestion(suggestion);
       else hint.replaceChildren(h('span', {}, `Suggestion: ${suggestion} `), h('button', { type: 'button', class: 'ghost', onclick: () => useSuggestion(suggestion) }, 'Use it'));
@@ -2776,10 +3131,12 @@ function openCompose(c, kind, prefill = '', startImages = []) {
     compose.replaceWith(block);
     if (isMenu(c)) block.after(fullScreen(c));
   });
-  openSheet(`${kind === 'changes' ? 'Request changes' : 'Reply'} · ${c.title}`,
-    c.lastReply ? h('div', { class: 'bubble quote' }, h('span', { class: 'who' }, `${HARNESS[c.harness]} said`), c.lastReply) : null,
-    compose);
-  ta.focus();
+  const said = c.lastReply ? h('div', { class: 'bubble quote' }, h('span', { class: 'who' }, `${HARNESS[c.harness]} said`), c.lastReply) : null;
+  openSheet(`${kind === 'changes' ? 'Request changes' : 'Reply'} · ${c.title}`, said, compose);
+  // What the agent said opens at its end (its question, with the latest lines above it); scroll up for the rest.
+  if (said) said.scrollTop = said.scrollHeight;
+  ta.focus({ preventScroll: true });
+  sheetBody.scrollTop = sheetBody.scrollHeight;
 }
 
 // ---------- boot ----------
@@ -2810,11 +3167,10 @@ async function start() {
 async function readAgentsNow() {
   if (state.readingNow) return;
   state.readingNow = true;
-  $('settingsBtn').classList.add('reading');
-  $('refreshBtn').classList.add('reading');
+  startSpin();
   await load({ readNow: true });
-  if ($('settingsBtn').classList.contains('reading')) startClock(); // the board was already current: back to the clock
-  $('refreshBtn').classList.remove('reading');
+  state.readingNow = false; // also when the read never went out (the page was hidden, the PIN box is open)
+  stopSpin(); // (when new data landed, startClock already did this and restarted the countdown)
 }
 
 // The logo refreshes (an app installed from Chrome or the Home Screen has no reload button): back to the top, every
@@ -2822,16 +3178,16 @@ async function readAgentsNow() {
 $('refreshBtn').addEventListener('click', () => { window.scrollTo({ top: 0, behavior: 'smooth' }); readAgentsNow(); });
 
 // ---------- Light / dark (public/theme.js applies it; chosen per device) ----------
-/** The header switch says what pressing it does next. */
+/** The switch (top bar on computers, the Settings sheet's bar on phones) says what pressing it does next. */
+const themeButtons = [$('themeBtn'), $('themeBtnQuick')];
 function labelThemeButton() {
   const toLight = window.agenthubTheme?.current() !== 'light';
   const label = toLight ? 'Switch to light mode' : 'Switch to dark mode';
-  $('themeBtn').setAttribute('aria-label', label);
-  $('themeBtn').title = label;
+  for (const b of themeButtons) { b.setAttribute('aria-label', label); b.title = label; }
 }
-$('themeBtn').addEventListener('click', () => {
-  window.agenthubTheme?.set(window.agenthubTheme.current() === 'light' ? 'dark' : 'light');
-});
+for (const b of themeButtons) {
+  b.addEventListener('click', () => window.agenthubTheme?.set(window.agenthubTheme.current() === 'light' ? 'dark' : 'light'));
+}
 window.addEventListener('agenthub-theme', labelThemeButton);
 labelThemeButton();
 $('logoRefresh').addEventListener('click', () => {
@@ -2874,10 +3230,17 @@ const endPull = () => {
   const go = pulled >= PULL_AT && window.scrollY <= 0;
   pullFrom = null;
   pullHint.classList.remove('show', 'ready');
+  pullHint.style.setProperty('--pull', '0px'); // slides back up as it fades
   if (go) { toast('Reading every agent…'); readAgentsNow(); }
 };
 document.addEventListener('touchend', endPull, { passive: true });
-document.addEventListener('touchcancel', () => { pullFrom = null; pullHint.classList.remove('show', 'ready'); }, { passive: true });
+document.addEventListener('touchcancel', () => { pullFrom = null; pullHint.classList.remove('show', 'ready'); pullHint.style.setProperty('--pull', '0px'); }, { passive: true });
+$('viewChips').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  state.view = b.dataset.view;
+  try { localStorage.setItem('agenthub_view', state.view); } catch { /* private mode */ }
+  render();
+});
 // Cards per screen on a computer: 3 tall, 4 as 2 × 2 (default) or 6 as 2 rows of 3. Kept on this device.
 const GRIDS = ['3', '4', '6'];
 function setGrid(grid) {

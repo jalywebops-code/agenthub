@@ -40,4 +40,30 @@
   <use href="#hub" y="2.2" fill="#000" stroke="#000" filter="url(#drop)"/>
   <use href="#hub" y="2.2" fill="#5b2a78" stroke="#5b2a78"/>
   <use href="#hub" fill="url(#hubFace)" stroke="url(#hubFace)" filter="url(#bevel)"/>
+  <!-- The faces (the clay mark's): calm, sly, unsure and winking agents around a smiling hub. Engraved legends: a dark
+       line with a thin light edge under it. -->
+  <defs>
+    <g id="looks">
+      <g id="agentLooks">
+        <circle cx="14" cy="15.4" r="1.3" fill="currentColor" stroke="none"/><circle cx="20.6" cy="15.4" r="1.3" fill="currentColor" stroke="none"/>
+        <path d="M14.6 20.3h5.4"/>
+        <path d="M42.3 13.6l2.8.8M48.7 13.2Q49.6 11.8 51.9 12"/>
+        <circle cx="44" cy="16.6" r="1.3" fill="currentColor" stroke="none"/><circle cx="50.2" cy="15.9" r="1.3" fill="currentColor" stroke="none"/>
+        <path d="M45.4 19.6Q47.6 21.8 50.4 18.8"/>
+        <circle cx="14" cy="43.6" r="1.3" fill="currentColor" stroke="none"/><circle cx="20.6" cy="43.6" r="1.3" fill="currentColor" stroke="none"/><path d="M14.2 49.2l6.2-2.2"/>
+        <circle cx="44" cy="43.6" r="1.3" fill="currentColor" stroke="none"/>
+        <path d="M52 42l-3 1.6 3 1.6M44.6 47.9q2.9 2.4 5.8 0"/>
+      </g>
+      <g id="hubLook">
+        <circle cx="29.3" cy="29.4" r="1.25" fill="currentColor" stroke="none"/><circle cx="34.7" cy="29.4" r="1.25" fill="currentColor" stroke="none"/>
+        <path d="M29.2 33.1q2.8 2.5 5.6 0"/>
+      </g>
+    </g>
+  </defs>
+  <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#agentLooks" y=".7" color="#fff" opacity=".28"/>
+    <use href="#agentLooks" color="#123a17"/>
+    <use href="#hubLook" y=".7" color="#fff" opacity=".28"/>
+    <use href="#hubLook" color="#3a1552"/>
+  </g>
 </svg>

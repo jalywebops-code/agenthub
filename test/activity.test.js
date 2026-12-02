@@ -112,8 +112,8 @@ test('boardLayout: Recent is everything else that moved in the last 24 hours, ne
   for (const c of cards) if (c.lastReply === undefined) c.lastReply = 'Something.';
   const { needs, recent } = boardLayout(cards, now);
   assert.deepEqual(needs.map((c) => c.id), ['needs']);
-  // Running first, then updates, then quiet ones; newest first within each; nothing-said-yet cards skipped.
-  assert.deepEqual(recent.map((c) => c.id), ['running', 'update-newer-than-running', 'update', 'idle-recent', 'done-recent']);
+  // What moved last is on top, whatever its status; nothing-said-yet cards skipped.
+  assert.deepEqual(recent.map((c) => c.id), ['update-newer-than-running', 'running', 'update', 'idle-recent', 'done-recent']);
 });
 
 test('the Continue message asks the agent to carry on to its next gate and say what it needs', async () => {
@@ -121,4 +121,26 @@ test('the Continue message asks the agent to carry on to its next gate and say w
   assert.match(CONTINUE_TEXT, /keep going/i);
   assert.match(CONTINUE_TEXT, /next gate/i);
   assert.match(CONTINUE_TEXT, /what you need/i);
+});
+
+test('the view: a device choice wins, else Compact on a phone and Cards on a computer; Columns need a computer', async () => {
+  const { effectiveView } = await import('../public/activity.js');
+  assert.equal(effectiveView('', false), 'compact');
+  assert.equal(effectiveView('', true), 'cards');
+  assert.equal(effectiveView('compact', true), 'compact');
+  assert.equal(effectiveView('cards', false), 'cards');
+  assert.equal(effectiveView('columns', true), 'columns');
+  assert.equal(effectiveView('columns', false), 'compact');
+  assert.equal(effectiveView('nonsense', true), 'cards');
+});
+
+test('every card lands in exactly one column', async () => {
+  const { columnOf } = await import('../public/activity.js');
+  assert.equal(columnOf({ status: 'blocked' }), 'blocked');
+  assert.equal(columnOf({ status: 'working', needsApproval: true }), 'blocked');
+  assert.equal(columnOf({ status: 'review' }), 'review');
+  assert.equal(columnOf({ status: 'update' }), 'update');
+  assert.equal(columnOf({ status: 'working' }), 'working');
+  assert.equal(columnOf({ status: 'idle' }), 'quiet');
+  assert.equal(columnOf({ status: 'done' }), 'quiet');
 });

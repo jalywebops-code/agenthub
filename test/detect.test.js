@@ -96,3 +96,31 @@ test('a brand-new install runs Detect once; an existing setup or a seed never do
   loadSetup(path.join(dir, 'other.json'), seed, { onCreate });
   assert.equal(runs, 1);
 });
+
+test('Muse Code: switched on when its command is found, left alone when it is not, only offered once you switched it off', () => {
+  const programs = [`${HOME}/.local/bin/claude`, `${HOME}/.local/bin/muse`];
+  const found = detect(defaultSetup(), computer({ programs }));
+  const on = found.find((i) => i.id === 'muse:on');
+  assert.equal(on.suggested, true);
+  assert.deepEqual(on.change, { agents: { muse: { enabled: true } } });
+  assert.equal(detect(defaultSetup(), computer({ programs: [`${HOME}/.local/bin/claude`] })).some((i) => i.agent === 'muse'), false);
+  const off = defaultSetup();
+  off.agents.muse.enabled = false;
+  assert.equal(detect(off, computer({ programs })).find((i) => i.id === 'muse:on').suggested, false);
+});
+
+test('Cursor and Goose are offered as Agent Client Protocol agents when found, never ticked, and not twice', () => {
+  const programs = [`${HOME}/.local/bin/claude`, `${HOME}/.local/bin/cursor-agent`, '/opt/homebrew/bin/goose'];
+  const found = detect(defaultSetup(), computer({ programs }));
+  const cursor = found.find((i) => i.id === 'acp:cursor-agent');
+  assert.equal(cursor.suggested, false);
+  assert.deepEqual(cursor.change, { agents: { addAcp: [{ label: 'Cursor', command: '~/.local/bin/cursor-agent', args: ['acp'] }] } });
+  assert.deepEqual(found.find((i) => i.id === 'acp:goose').change.agents.addAcp[0].args, ['acp']);
+  // two ticked at once add up
+  assert.equal(mergeChanges([cursor, found.find((i) => i.id === 'acp:goose')]).agents.addAcp.length, 2);
+  // already there (by name or by command): not offered again
+  const have = defaultSetup();
+  have.agents.acp = [{ id: 'acp-cursor', label: 'Cursor', command: '~/.local/bin/agent', args: ['acp'], enabled: true }];
+  assert.equal(detect(have, computer({ programs })).some((i) => i.id === 'acp:cursor-agent'), false);
+  assert.equal(detect(defaultSetup(), computer({ programs: [`${HOME}/.local/bin/claude`] })).some((i) => i.agent === 'acp'), false);
+});

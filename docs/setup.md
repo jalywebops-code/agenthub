@@ -83,8 +83,8 @@ Everything else is in **Settings** (the gear):
 - **Projects:** how chats group into projects. Every folder in your projects folder is a project unless you put
   several in a group or leave some out.
 - **Phone access:** where the board can be opened, and how to reach it from your phone.
-- **On this device** (under Board): **Appearance** (match this device, light or dark; the sun/moon button in the header
-  switches too) and **Style** (classic, or the embossed tactile look), and hiding an agent on this device only (handy
+- **On this device** (under Board): **Appearance** (match this device, light or dark; the sun/moon button switches too: in
+  the header on a computer, at the top of Settings on a phone) and **Style** (classic, or the embossed tactile look), and hiding an agent on this device only (handy
   before sharing a screenshot). These are kept per device. `?theme=light|dark` and `?style=classic|tactile` in the
   address set them too.
 - **PIN:** change it (every other device is signed out).

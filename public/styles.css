@@ -80,6 +80,8 @@ h1 { font-size: 1.15rem; margin: 0; letter-spacing: .01em; }
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation;
 }
 .agent-pill:first-child { padding-left: 12px; }
+.pill-more { margin-left: 2px; padding: 4px 3px; font-size: .7rem; line-height: 1; opacity: .6; border-radius: 6px; cursor: pointer; }
+.pill-more:hover { opacity: 1; background: color-mix(in srgb, var(--text) 14%, transparent); }
 .pill-icon { width: 20px; height: 20px; border-radius: 5px; flex: none; object-fit: cover; }
 .light { width: 8px; height: 8px; border-radius: 50%; background: var(--working); flex: none; }
 .agent-pill.off .light, .light.off { background: var(--danger); }
@@ -87,6 +89,8 @@ h1 { font-size: 1.15rem; margin: 0; letter-spacing: .01em; }
 /* Phones: icon + status light only, so every agent fits on one row. The name stays in the pill's label for screen readers. */
 @media (max-width: 600px) {
   .pill-name { display: none; }
+  .agent-pill:not([aria-pressed="true"]) .pill-more { display: none; }
+  .pill-more { margin: 0 -3px 0 -4px; padding: 4px 1px; }
   .agent-pill:not(:first-child) { padding: 4px 10px 4px 8px; }
   .pill-icon { width: 24px; height: 24px; }
 }
@@ -204,6 +208,9 @@ dialog {
 dialog::backdrop { background: var(--backdrop); }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); }
 .sheet-head h2 { margin: 0; font-size: 1rem; }
+/* Quick settings in the Settings sheet's bar on phones (light / dark), right before Close. */
+.sheet-quick { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.sheet-quick .refresh-btn { width: 36px; height: 36px; min-height: 36px; }
 .sheet-body { padding: 14px; overflow-y: auto; max-height: calc(92vh - 70px); display: flex; flex-direction: column; gap: 12px; }
 .sheet-body textarea { width: 100%; min-height: 130px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); resize: vertical; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -235,6 +242,15 @@ dialog::backdrop { background: var(--backdrop); }
 
 .msg.menu { color: var(--waiting); -webkit-line-clamp: 4; }
 .screen { background: #000; color: #d7dae0; padding: 10px; border-radius: 10px; font-size: .72rem; line-height: 1.3; overflow-x: auto; white-space: pre; margin: 0; }
+/* The full terminal screen under a confirm step (app.js fullScreen): folded when the card already tells what the menu
+   asks. Its own box scrolls and opens at the end, where the menu is. */
+.screen-fold > summary { cursor: pointer; padding: 8px 2px; min-height: 40px; display: flex; align-items: center; gap: 8px; font-size: .86rem; font-weight: 600; color: var(--muted); list-style: none; }
+.screen-fold > summary::-webkit-details-marker { display: none; }
+.screen-fold > summary::before { content: '▸'; flex: none; }
+.screen-fold[open] > summary::before { content: '▾'; }
+.screen-fold[open] > summary { color: var(--text); }
+.screen-fold > summary:focus-visible { outline: 2px solid var(--brand-purple); outline-offset: 2px; border-radius: 8px; }
+.screen-fold .screen { max-height: 46vh; overflow: auto; }
 
 /* ---------- sheets: menus, fields, previews, slash commands ---------- */
 .menu-list { display: flex; flex-direction: column; gap: 8px; }
@@ -273,6 +289,12 @@ a.button.primary { background: var(--brand-purple-strong); color: #fff; }
 .mark-openclaw { background: #f0443d; }
 .mark-claude { background: #d97757; }
 .mark-codex { background: #5a6cf7; }
+/* Muse Code: white on #0d7f86 is 4.9:1. */
+.mark-muse { background: #0d7f86; }
+/* Slack: white on #611f69 is 11.5:1. */
+.mark-slack { background: #611f69; }
+/* An agent added in Settings (Agent Client Protocol): white on #3f6fa3 is 5.3:1. */
+.mark-acp { background: #3f6fa3; }
 
 /* Close / reopen button at the end of each card's header row (44px tap target, small glyph). */
 .x { flex: none; width: 36px; min-height: 36px; padding: 0; margin: -6px -6px 0 -2px; border: 0; background: transparent; color: var(--muted); font-size: 1.25rem; font-weight: 400; line-height: 1; }
@@ -289,6 +311,8 @@ a.button.primary { background: var(--brand-purple-strong); color: #fff; }
 .opt:not(:disabled):hover, .opt:not(:disabled):active { border-color: var(--brand-purple); }
 .opt-n { flex: none; min-width: 1.4em; font-weight: 700; color: var(--muted); }
 .opt-label { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* On the Approve sheet a choice is never cut short: what it grants is read in full before it is pressed. */
+.approve-options[role="radiogroup"] .opt-label { display: block; overflow: visible; }
 .opt.multi { align-items: center; }
 .opt.multi input { width: 20px; height: 20px; flex: none; margin: 0; }
 .opt.other { color: var(--muted); }
@@ -343,6 +367,9 @@ a.button.primary { background: var(--brand-purple-strong); color: #fff; }
 /* Deferred (in Closed): a calm grey-violet pill; text #fff on #5b5470 is 7.1:1. */
 .pill.deferred { background: #5b5470; color: #fff; }
 [data-agent="codex"] { --agent: #5a6cf7; }
+[data-agent="muse"] { --agent: #17a3ab; }
+[data-agent="slack"] { --agent: #b05cc0; }
+[data-kind="acp"] { --agent: #5b8fcf; } /* every agent added in Settings */
 [data-kind="claude"] { --agent: #d97757; } /* every Claude Code account: Claude's colour for its working glow */
 /* Accent presets a Claude Code account can pick in the setup (`accent`), so accounts that share Claude's mark are easy
    to tell apart. "blue-yellow": a blue glow and card tint, and a blue / yellow split button. "green-purple": a green /
@@ -452,11 +479,9 @@ dialog.card-sheet { width: min(860px, 100vw); }
 .card.full .card-head .x { display: none; }
 .card.full .card-text .msg { font-size: .95rem; line-height: 1.55; }
 
-/* Refresh (next to New chat): the arrow turns while the board reads every agent. */
+/* Refresh (next to New chat). Its ring is the clock to the next automatic refresh and the board's health, and the
+   spark on it laps the ring while the board reads every agent (see "The refresh button as a clock" below). */
 .refresh-btn { flex: none; width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
-.refresh-btn.reading svg { animation: refresh-turn .9s linear infinite; }
-@keyframes refresh-turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .refresh-btn.reading svg { animation: none; } }
 /* The top bar stays put from 760px; --top-h is its measured height (set in app.js), so a row fills the rest. */
 @media (min-width: 760px) {
   /* 3 per screen: one tall row. 4 and 6 per screen: two rows, each card half the screen (below). */
@@ -497,11 +522,11 @@ dialog.card-sheet { width: min(860px, 100vw); }
 .project-counts .count.update { color: var(--idle); }
 #statusChips button[data-status="update"] { --ring: var(--idle); }
 
-/* ---------- Board health on the settings gear: replaces the always-on "Updated just now" ---------- */
-.gear[data-health="ok"] { box-shadow: 0 0 0 2px color-mix(in srgb, var(--good, #4cc38a), transparent 30%); } /* a little soft, so the clock spark shows */
-.gear[data-health="stale"] { box-shadow: 0 0 0 2px var(--waiting); }
-.gear[data-health="offline"] { box-shadow: 0 0 0 2px var(--danger); }
-.gear[data-health="restarting"] { box-shadow: 0 0 0 2px var(--restarting, #f0883e); }
+/* ---------- Board health on the refresh button: replaces the always-on "Updated just now" ---------- */
+.clock-btn[data-health="ok"] { box-shadow: 0 0 0 2px color-mix(in srgb, var(--good, #4cc38a), transparent 30%); } /* a little soft, so the clock spark shows */
+.clock-btn[data-health="stale"] { box-shadow: 0 0 0 2px var(--waiting); }
+.clock-btn[data-health="offline"] { box-shadow: 0 0 0 2px var(--danger); }
+.clock-btn[data-health="restarting"] { box-shadow: 0 0 0 2px var(--restarting, #f0883e); }
 .updated:empty { display: none; }
 .top-row .updated:not(:empty) { color: var(--waiting); }
 
@@ -528,47 +553,57 @@ html[data-grid="4"] main { max-width: 1500px; }
 .light.restarting { background: var(--restarting); }
 .light.down { background: var(--danger); }
 
-/* ---------- The settings gear as a clock ----------
+/* ---------- The refresh button as a clock ----------
    A light green spark with a fading tail goes once round the ring, clockwise from 12 o'clock, over one board round
    (app.js startClock); when new data lands at 12 the ring gives one faint pulse outwards and the spark goes again.
    The ring's colour is the board's health: green current, amber stale, orange restarting, red offline; the spark and
    pulse only run while it is green. Reduced motion: neither, the ring just holds its colour. */
 @property --sweep { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
-.gear { position: relative; --pulse: var(--good, #4cc38a); --spark: color-mix(in srgb, var(--pulse), white 60%); }
+.clock-btn { position: relative; --pulse: var(--good, #4cc38a); --spark: color-mix(in srgb, var(--pulse), white 60%); }
 /* The spark: an 80° tail, clear at its end and brightest at its head (the head sits at --sweep). */
-.gear::before {
+.clock-btn::before {
   content: ''; position: absolute; inset: -3.5px; border-radius: 50%; padding: 3.5px; pointer-events: none; opacity: 0;
   background: conic-gradient(from calc(var(--sweep) - 80deg), transparent 0deg, color-mix(in srgb, var(--spark), transparent 40%) 50deg, var(--spark) 76deg, #fff 80deg, transparent 80.5deg);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   filter: drop-shadow(0 0 3px var(--spark)) drop-shadow(0 0 1px #fff);
+  transition: opacity .3s ease;
 }
-.gear.clock[data-health="ok"]::before { opacity: 1; animation: gear-clock var(--cycle, 30s) linear var(--elapsed, 0s) forwards; }
+.clock-btn.clock[data-health="ok"]::before { opacity: 1; animation: gear-clock var(--cycle, 30s) linear var(--elapsed, 0s) forwards; }
 @keyframes gear-clock { from { --sweep: 0deg; } to { --sweep: 360deg; } }
-/* Reading every agent now (the page just opened or was pulled to refresh): the spark spins until the board lands. */
-#settingsBtn.reading::before { opacity: 1; animation: gear-clock .9s linear infinite; }
+/* Reading every agent now (Refresh, the page just opened, or pulled down): the spark speeds up from where it is
+   (--from) round to 12, taking --home, then laps the ring until the board lands; then it runs on (.landing, --from to
+   --to in --land) to where the countdown is, which takes over from there (app.js startSpin, stopSpin). */
+@keyframes spark-home { from { --sweep: var(--from, 0deg); } to { --sweep: 360deg; } }
+.clock-btn.reading::before, .clock-btn.clock.reading[data-health="ok"]::before {
+  opacity: 1; animation: spark-home var(--home, 0s) linear both, gear-clock .9s linear var(--home, 0s) infinite;
+}
+@keyframes spark-land { from { --sweep: var(--from, 0deg); } to { --sweep: var(--to, 360deg); } }
+.clock-btn.landing::before, .clock-btn.clock.landing[data-health="ok"]::before { opacity: 1; animation: spark-land var(--land, 0s) linear both; }
 /* The pulse: one thin ring, a little way out, fading as it goes. */
-.gear::after {
+.clock-btn::after {
   content: ''; position: absolute; inset: -2px; border-radius: 50%; pointer-events: none; opacity: 0;
   box-shadow: 0 0 0 1.5px var(--spark);
 }
-.gear.pulse[data-health="ok"]::after { animation: gear-pulse 1.1s ease-out; }
+.clock-btn.pulse[data-health="ok"]::after { animation: gear-pulse 1.1s ease-out; }
 @keyframes gear-pulse { from { opacity: .55; transform: scale(1); } to { opacity: 0; transform: scale(1.3); } }
 /* Pull down to refresh in the Home Screen app (app.js): a small pill under the top bar that follows the finger. */
 .pull-hint {
   position: fixed; z-index: 30; left: 50%; top: calc(var(--top-h, 60px) + 6px); display: flex; align-items: center; gap: 8px;
   padding: 6px 14px; border-radius: 999px; font-size: .82rem; color: var(--text); background: var(--surface-2);
   box-shadow: inset 0 0 0 1px var(--line), 0 4px 14px var(--shadow); pointer-events: none;
-  opacity: 0; transform: translate(-50%, calc(var(--pull, 0px) - 12px)); transition: opacity .15s;
+  opacity: 0; transform: translate(-50%, calc(var(--pull, 0px) - 12px)); transition: opacity .25s ease, transform .25s ease;
 }
-.pull-hint.show { opacity: 1; }
+/* Under the finger it follows at once; let go and it eases back up as it fades. */
+.pull-hint.show { opacity: 1; transition: opacity .15s; }
 .pull-hint .pull-arrow { display: inline-block; transition: transform .15s; }
 .pull-hint.ready { box-shadow: inset 0 0 0 1px var(--good, #4cc38a), 0 4px 14px var(--shadow); }
 .pull-hint.ready .pull-arrow { transform: rotate(180deg); color: var(--good, #4cc38a); }
 @media (prefers-reduced-motion: reduce) {
-  .gear.clock[data-health="ok"]::before { animation: none; opacity: 0; }
-  .gear.pulse[data-health="ok"]::after { animation: none; }
-  #settingsBtn.reading::before { animation: none; opacity: 0; }
+  .clock-btn.clock[data-health="ok"]::before { animation: none; opacity: 0; }
+  .clock-btn.pulse[data-health="ok"]::after { animation: none; }
+  .clock-btn.reading::before, .clock-btn.clock.reading[data-health="ok"]::before,
+  .clock-btn.landing::before, .clock-btn.clock.landing[data-health="ok"]::before { animation: none; opacity: 0; }
 }
 
 /* The status and time dropdowns (phones show both; computers 1100px+ show Status at the end of the agent row). */
@@ -596,6 +631,12 @@ html[data-grid="4"] main { max-width: 1500px; }
    two separates the brand from the actions. Computers (1100px+) place them in the two-row header above. */
 .top-row .refresh-btn { order: 1; margin-left: auto; }
 .top-row .theme-btn + .refresh-btn { margin-left: 0; }
+/* Phones: the bar is tight, so light/dark lives in the Settings sheet's bar instead (.sheet-quick). */
+@media (max-width: 759px) {
+  .top-row .theme-btn { display: none; }
+  .top-row .theme-btn + .refresh-btn { margin-left: auto; }
+}
+@media (min-width: 760px) { .sheet-quick { display: none; } }
 .top-row .new-chat { order: 1; margin-left: 0; }
 .top-row .gear { order: 2; margin-left: 0; }
 
@@ -645,15 +686,6 @@ html[data-grid="4"] main { max-width: 1500px; }
 .continue-all { margin-left: auto; min-height: 30px; padding: 2px 12px; border-radius: 999px; font-size: .78rem; font-weight: 600;
   letter-spacing: 0; text-transform: none; background: var(--good-bg); border: 1px solid var(--good); color: var(--good-text); }
 .group.recent-list h2.recent-title { display: flex; align-items: center; gap: 8px; }
-/* Needs you / Active grouped by agent (app.js byAgent): a quiet sub-heading over each agent's cards. */
-.cards.grouped { row-gap: 18px; }
-.agent-group.span-2 { grid-column: span 2; }
-.agent-group.span-3 { grid-column: span 3; }
-.agent-group { display: grid; grid-template-columns: subgrid; row-gap: 10px; grid-template-rows: auto; grid-auto-rows: 1fr; }
-.agent-group-title { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 0; font-size: .82rem; font-weight: 700;
-  color: var(--text); letter-spacing: 0; text-transform: none; }
-.agent-group-title .pill-icon { width: 18px; height: 18px; border-radius: 5px; }
-.agent-group-title .gcount { color: var(--muted); font-weight: 600; }
 
 /* The message box's buttons (Reply / Changes / New chat): Image, Mic and Suggest outlined in purple, Submit in green,
    the bottom three the same size. */
@@ -797,7 +829,7 @@ html[data-grid="4"] main { max-width: 1500px; }
 .suggest-row .suggest-note { margin: 0; flex: 1 1 200px; }
 .suggest-btn { min-height: 36px; padding: 4px 12px; border-radius: 999px; font-size: .82rem; }
 
-/* ---------- Header light/dark switch (public/theme.js): shows the sun in dark mode, the moon in light mode ---------- */
+/* ---------- Light/dark switch: top bar on computers, the Settings sheet's bar on phones (public/theme.js): shows the sun in dark mode, the moon in light mode ---------- */
 .theme-btn .icon-moon { display: none; }
 :root[data-theme="light"] .theme-btn .icon-sun { display: none; }
 :root[data-theme="light"] .theme-btn .icon-moon { display: block; }
@@ -843,7 +875,7 @@ html[data-grid="4"] main { max-width: 1500px; }
 }
 
 /* ---------- Phones: the header never wider than the screen ----------
-   Logo, light/dark, refresh, New chat and settings share 390px; without this the page scrolled sideways and pushed
+   Logo, refresh, New chat and settings share 390px (light/dark is in Settings there); without this the page scrolled sideways and pushed
    the bottom of every sheet (its buttons) off screen on an iPhone. */
 html, body { overflow-x: clip; }
 .top-row { min-width: 0; }
@@ -916,6 +948,7 @@ dialog .card.full, #sheet .card.full { min-height: 0; max-height: none; }
 .more-menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 6; display: grid; gap: 4px; min-width: 170px; padding: 6px;
   border-radius: 12px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 12px 32px var(--shadow);
   animation: menu-in .14s ease-out; }
+.more-menu .end-chat { color: var(--danger); }
 .more-menu button { justify-content: flex-start; text-align: left; min-height: 40px; padding: 6px 12px; font-size: .88rem; background: transparent; border-color: transparent; }
 @keyframes menu-in { from { opacity: 0; transform: translateY(4px); } }
 
@@ -1077,3 +1110,55 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 }
 /* A card's account tag sits by its agent icon, on the title line. */
 .card-head > .acct { align-self: flex-start; margin: 3px 0 0; font-size: .72rem; }
+
+/* ---------- Views: Cards (big), Compact (short rows), Columns (a board by status) ----------
+   The View buttons are kept per device (app.js applyView sets html[data-view]). Columns need a computer. */
+.view-chips { display: flex; flex: none; }
+.view-chips button { display: inline-grid; place-items: center; min-width: 34px; min-height: 34px; padding: 3px 8px; }
+.view-chips svg { display: block; fill: currentColor; }
+#viewChips button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); box-shadow: none; }
+@media (max-width: 759px) { .view-chips [data-view="columns"] { display: none; } }
+/* Narrow phones: Status, time window and the View buttons fill the row, so search gets a row of its own under them
+   (squeezed in beside them it only had room for "Sear"). */
+@media (max-width: 520px) {
+  .age-row { flex-wrap: wrap; }
+  .age-row .search { order: 99; flex: 1 1 100%; max-width: none; }
+}
+@media (min-width: 1100px) { .top .view-chips { order: 44; margin: 0; } }
+/* Cards per screen only means something for the big cards. */
+html[data-view="compact"] .grid-chips, html[data-view="columns"] .grid-chips { display: none; }
+
+/* A compact row, and a row opened in place (the full card): no fixed height. */
+html[data-view] .card.compact, html[data-view] .card.inline-open { min-height: 0; max-height: none; }
+.card.compact { padding: 0; gap: 0; }
+.card.compact .row-main { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; min-height: 0; padding: 8px 12px;
+  text-align: left; font: inherit; color: inherit; background: transparent; border: 0; box-shadow: none; border-radius: inherit; cursor: pointer; }
+.row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row-head .agent-icon { margin-top: 0; width: 20px; height: 20px; }
+.row-title { flex: 1; min-width: 0; font-size: .92rem; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-where { font-size: .72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-line { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: .82rem; line-height: 1.4; }
+.row-line.you { -webkit-line-clamp: 1; color: var(--muted); font-size: .78rem; }
+.row-line.said { -webkit-line-clamp: 2; }
+/* A row that waits on you shows the END of what the agent said (its question): the text sits at the bottom of a
+   three-line box and what does not fit is cut at the top, with a fade (app.js showTextEnds sets .clipped). */
+.row-line.said.ends { display: flex; flex-direction: column; justify-content: flex-end; max-height: calc(1.4em * 3); -webkit-line-clamp: unset; }
+.row-line.said.ends > span { flex: none; }
+.row-line.said.ends.clipped { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.1em); mask-image: linear-gradient(to bottom, transparent, #000 1.1em); }
+/* The card's own buttons under a row that waits on you. */
+.card.compact .row-actions { padding: 0 12px 8px; }
+.card.compact .row-actions button { min-height: 40px; }
+.card.compact .row-approve { width: calc(100% - 24px); margin: 0 12px 8px; min-height: 40px; background: var(--good-bg); border-color: var(--good); color: var(--good-text); }
+.collapse-btn { align-self: flex-start; min-height: 32px; padding: 2px 10px; font-size: .78rem; }
+
+/* Each column is as tall as its rows and the page scrolls (a column never squeezes its rows to fit the screen). */
+.columns { display: grid; grid-template-columns: repeat(5, minmax(210px, 1fr)); gap: 10px; align-items: start; overflow-x: auto; padding-bottom: 6px; }
+.column { display: flex; flex-direction: column; min-width: 0; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); }
+.column-head { margin: 0; padding: 8px 10px; display: flex; gap: 8px; align-items: baseline; font-size: .8rem; text-transform: uppercase;
+  letter-spacing: .08em; color: var(--muted); border-top: 3px solid var(--idle); border-radius: var(--radius) var(--radius) 0 0; }
+.column-head .gcount { font-weight: 500; letter-spacing: 0; text-transform: none; }
+.col-blocked .column-head { border-top-color: var(--danger); color: var(--danger); }
+.col-review .column-head { border-top-color: var(--waiting); color: var(--waiting); }
+.col-working .column-head { border-top-color: var(--working); }
+.column-body { padding: 0 8px 8px; display: flex; flex-direction: column; gap: 8px; }
+.column-body > .card { flex: none; }

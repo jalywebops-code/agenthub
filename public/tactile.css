@@ -54,7 +54,7 @@
                     → button, a.button, .opt, .actions button, .agent-pill, .new-chat, .refresh-btn, .more-btn
      Lit key        a key with --k-lamp and a coloured legend → .approve, .continue-btn, .answer, .primary-action
      Filled key     a brand-coloured face → .send-btn (green), .primary (purple)
-     Dial           a round key with a radial face → .gear (its clock ring and spark come from styles.css), .refresh-btn
+     Dial           a round key with a radial face → .gear, .refresh-btn (its clock ring and spark come from styles.css)
      Segmented switch  a recessed track with a raised thumb on the chosen option → .age-chips, .grid-chips, #statusChips
      Panel          embossed tile → .card, dialog, .set-group, .more-menu, .toast, .project-head
      Light bar      a lamp in a slot on a panel's left edge, in the status colour → .card (.review .blocked .approval
@@ -298,13 +298,13 @@
 }
 :root[data-style="tactile"] .demo-tag { background: var(--tc-glass); color: var(--tc-lamp-amber); border-color: #000; box-shadow: inset 0 1px 2px #000, 0 1px 0 var(--tc-bevel-hi); }
 
-/* Round keys in the bar: dials. The settings dial keeps its health ring, clock spark and pulse from styles.css. */
+/* Round keys in the bar: dials. The refresh dial keeps its health ring, clock spark and pulse from styles.css. */
 :root[data-style="tactile"] .refresh-btn,
 :root[data-style="tactile"] .gear { --k-face: radial-gradient(circle at 50% 28%, var(--k-hi), var(--k-lo) 72%); }
-:root[data-style="tactile"] .gear[data-health="ok"] { --k-ring: 0 0 0 2px color-mix(in srgb, var(--good), transparent 30%); }
-:root[data-style="tactile"] .gear[data-health="stale"] { --k-ring: 0 0 0 2px var(--waiting); }
-:root[data-style="tactile"] .gear[data-health="offline"] { --k-ring: 0 0 0 2px var(--danger); }
-:root[data-style="tactile"] .gear[data-health="restarting"] { --k-ring: 0 0 0 2px var(--restarting); }
+:root[data-style="tactile"] .clock-btn[data-health="ok"] { --k-ring: 0 0 0 2px color-mix(in srgb, var(--good), transparent 30%); }
+:root[data-style="tactile"] .clock-btn[data-health="stale"] { --k-ring: 0 0 0 2px var(--waiting); }
+:root[data-style="tactile"] .clock-btn[data-health="offline"] { --k-ring: 0 0 0 2px var(--danger); }
+:root[data-style="tactile"] .clock-btn[data-health="restarting"] { --k-ring: 0 0 0 2px var(--restarting); }
 :root[data-style="tactile"] .new-chat { --k-ring: 0 0 0 1.5px var(--tc-purple); --k-text: var(--text-strong); }
 
 /* ---------- 4. Agent buttons: chunky keys with a status LED ---------- */
@@ -526,8 +526,8 @@
 
 /* ---------- 9. Phones: every key people tap is at least 44px tall; the spacing around them gives the room back ---------- */
 @media (max-width: 600px) {
-  /* The bar's five controls share the width: the dial is 44px; light/dark and refresh are drawn at 40px and reach 44px
-     with an unseen margin (::after), so the row still fits a 381px phone. */
+  /* The bar's controls share the width: the dial is 44px; refresh is drawn at 40px and reaches 44px with an unseen
+     margin (::after), so the row still fits a 381px phone. */
   :root[data-style="tactile"] .topbar { padding: calc(6px + env(safe-area-inset-top)) 12px 6px; }
   :root[data-style="tactile"] .wordmark .wordmark-img { height: 20px; }
   :root[data-style="tactile"] .top-row .gear { width: 44px; height: 44px; min-height: 44px; }

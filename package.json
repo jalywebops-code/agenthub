@@ -17,6 +17,7 @@
     "check": "node scripts/check-lanes.js",
     "test": "node --test test/*.test.js",
     "set-pin": "node scripts/set-pin.js",
+    "set-slack-token": "node scripts/set-slack-token.js",
     "install-service": "node scripts/service.js install",
     "uninstall-service": "node scripts/service.js uninstall",
     "demo": "AGENTHUB_DEMO=1 AGENTHUB_PORT=4410 node server.js",

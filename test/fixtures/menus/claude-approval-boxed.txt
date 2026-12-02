@@ -1,0 +1,22 @@
+⏺ Tests pass: 289 of 289. Next I'll check it in the browser using demo mode.
+
+⏺ Running 1 shell command…
+  ⎿  $ (AGENTHUB_DEMO=1 AGENTHUB_PORT=4410 node server.js > /tmp/example/scratchpad/demo.log 2>&1 &) ; sleep 2;
+     curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4410/; tail -3 /tmp/example/scratchpad/demo.log
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Tip: auto mode handles these prompts for you — choose "switch to auto mode" below
+ Run shell command
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ (AGENTHUB_DEMO=1 AGENTHUB_PORT=4410 node server.js > /tmp/example/scratchpad/demo.log 2>&1 &) ; sleep 2; curl
+ │ -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4410/; tail -3 /tmp/example/scratchpad/demo.log
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ This command can't be checked before it runs
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto mode handles these prompts for you
+   3. No
+
+ Esc to cancel · Tab to amend

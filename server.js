@@ -29,7 +29,7 @@ import { suggestPrompt, cleanSuggestion, suggestKey, suggestAgent } from './lib/
 // Suggested replies, one per agent message (bounded).
 const suggestions = new Map();
 import { run } from './lib/util.js';
-import { checkChoice, replyChoiceMessage, stillAsking } from './lib/choices.js';
+import { checkChoice, cardMoved, replyChoiceMessage, stillAsking } from './lib/choices.js';
 import { checkNewChat, chatTitle } from './lib/newchat.js';
 import { saveImage, resolveImages, pruneImages, MAX_IMAGE_BYTES } from './lib/uploads.js';
 import { cardsForAge } from './lib/status.js';
@@ -37,6 +37,8 @@ import { encodeBody } from './lib/http.js';
 import { readSettings, cleanSettings, writeSettings } from './lib/settings.js';
 import { loadSetup, writeSetup, applyChanges, ACCENTS, expandHome, isPrivateAddress } from './lib/setup.js';
 import { fromThisComputer } from './lib/local.js';
+import { bots as slackBots } from './lib/lanes/slack.js';
+import { hasToken as hasSlackToken, checkToken as checkSlackToken, saveToken as saveSlackToken, removeToken as removeSlackToken } from './lib/slack_token.js';
 import { isHomeInterface } from './lib/platform.js';
 import { restartBoard } from './lib/service.js';
 import { detect, mergeChanges, detectEnv } from './lib/detect.js';
@@ -291,9 +293,10 @@ function isLocalRequest(req) {
  * The part of the setup Settings shows: each agent's on/off, default model and program paths (as stored, `~/…`),
  * suggestions and usage rings. Never a secret: the setup holds none.
  */
-function setupView(s) {
+function setupView(s, local = false) {
   const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k] ?? '']));
-  const fixed = (key, label, paths) => ({ key, kind: key, label, enabled: s.agents[key].enabled !== false,
+  // Muse Code is on only once it was switched on (Detect does that when it finds it); the others are on unless off.
+  const fixed = (key, label, paths) => ({ key, kind: key, label, enabled: key === 'muse' ? s.agents.muse.enabled === true : s.agents[key].enabled !== false,
     ...(key === 'codex' ? { model: s.agents.codex.model || '' } : {}), paths: pick(s.agents[key], paths) });
   return {
     agents: [
@@ -301,7 +304,13 @@ function setupView(s) {
       fixed('openclaw', 'OpenClaw', ['bin', 'port']),
       ...s.agents.claude.map((a) => ({ key: a.id, kind: 'claude', label: a.label || a.id, enabled: a.enabled !== false, model: a.model || '',
         paths: { command: a.command || '', configDir: a.configDir || '', folderArg: a.folderArg === true, tag: a.tag || '', accent: a.accent || '' } })),
+      // Agents that speak the Agent Client Protocol: each one a lane of its own, added in Settings.
+      ...s.agents.acp.map((a) => ({ key: a.id, kind: 'acp', label: a.label || a.id, enabled: a.enabled !== false, // The arguments can hold keys: only the computer itself is told them.
+        paths: { command: a.command || '', args: local ? (a.args || []).join(' ') : '' } })),
       fixed('codex', 'Codex', ['command', 'sessionsDir']),
+      fixed('muse', 'Muse Code', ['command']),
+      // Slack's token is never part of the setup or this view; only on/off, the channel names and whether one is stored.
+      { key: 'slack', kind: 'slack', label: 'Slack', enabled: s.agents.slack.enabled === true, hasToken: hasSlackToken(), paths: { channels: (s.agents.slack.channels || []).join(', '), bots: s.agents.slack.bots || [] } },
     ],
     accents: ACCENTS,
     // Settings → Phone access: the choices, where the board can be reached right now, and addresses that could be added.
@@ -337,7 +346,7 @@ const ACTION_TEXT = {
   reply: (t) => t,
 };
 
-const MIME = { '.png': 'image/png', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
+const MIME = { '.png': 'image/png', '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 
 async function serveStatic(req, res, pathname) {
   const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
@@ -476,7 +485,7 @@ async function handle(req, res) {
     // on the computer itself (only it may change computer-only fields such as default models).
     if (p === '/api/setup' && req.method === 'GET') {
       const s = loadSetup(SETUP_FILE);
-      return send(res, 200, { fromThisComputer: isLocalRequest(req), ...setupView(s) });
+      return send(res, 200, { fromThisComputer: isLocalRequest(req), ...setupView(s, isLocalRequest(req)) });
     }
     // Detect (step C3): what it finds on this computer, as proposals; applying ticked ones is for this computer only.
     if (p === '/api/detect' && req.method === 'GET') {
@@ -540,9 +549,37 @@ async function handle(req, res) {
       const { setup: next, error } = applyChanges(loadSetup(SETUP_FILE), changes, { local });
       if (error) return send(res, 400, { error });
       writeSetup(SETUP_FILE, next);
-      await audit({ kind: 'setup', message: `[setup changed${local ? ' on this computer' : ''}] ${JSON.stringify(changes)}`, ok: true });
+      await audit({ kind: 'setup', message: `[setup changed${local ? ' on this computer' : ''}] ${JSON.stringify(changes, (k, v) => (k === 'args' ? '[hidden]' : v))}`, ok: true });
       if (changes?.welcome) welcomeDone = next.welcome.done !== false; // at once, restart or not
       return restartToApply(res);
+    }
+    // Settings → Agent settings → Slack: the bots in the workspace, to tick the ones that are agents.
+    if (p === '/api/slack-bots' && req.method === 'GET') {
+      if (!hasSlackToken()) return send(res, 409, { error: 'Store a Slack token first.' });
+      try { return send(res, 200, { bots: await slackBots() }); } catch (e) { return send(res, 502, { error: `Slack: ${e.message}` }); }
+    }
+    // Settings → Agent settings → Slack: store the Slack token (checked with Slack first) and switch the lane on, or
+    // remove it (an empty token) and switch the lane off. Only from the computer itself; the token is never sent back
+    // and never logged.
+    if (p === '/api/slack-token' && req.method === 'POST') {
+      const { token, confirm } = await readJson(req);
+      if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
+      if (!isLocalRequest(req)) return send(res, 403, { error: 'The Slack token can only be set on the computer AgentHub runs on.' });
+      const typed = typeof token === 'string' ? token.trim() : '';
+      let who = null;
+      if (typed) {
+        who = await checkSlackToken(typed);
+        if (who.error) return send(res, 400, { error: who.error });
+      }
+      const { setup: next, error } = applyChanges(loadSetup(SETUP_FILE), { agents: { slack: { enabled: !!typed } } }, { local: true });
+      if (error) return send(res, 400, { error });
+      if (typed) saveSlackToken(typed); else removeSlackToken();
+      writeSetup(SETUP_FILE, next);
+      await audit({ kind: 'setup', message: typed ? `[Slack token stored; reading as ${who.user} in ${who.team}]` : '[Slack token removed; Slack lane off]', ok: true });
+      const restarting = !!(await serviceLabel());
+      send(res, 200, { ok: true, restarting, ...(who ? { user: who.user, team: who.team, bot: who.bot } : {}) });
+      if (restarting) setTimeout(() => restartBoard().catch((e) => console.error('[restart]', e.message)), 500);
+      return;
     }
     // Change the PIN from Settings: current PIN required; every other device is signed out (new signing secret);
     // this device gets a fresh login and action token so it keeps working.
@@ -643,11 +680,13 @@ async function handle(req, res) {
       }
     }
     if (p === '/api/handoff' && req.method === 'POST') {
-      const { id, to, task, folder, confirm } = await readJson(req);
+      const { id, to, task, folder, confirm, seen } = await readJson(req);
       const card = findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
       if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
+      { const moved = cardMoved(card, seen); if (moved) return send(res, 409, { error: moved }); }
       if (!connectedLanes().includes(to)) return send(res, 409, { error: `${HARNESS_NAMES[to] || 'That agent'} is not connected right now.` });
+      if (typeof LANES[to].mod.startSession !== 'function') return send(res, 409, { error: `${HARNESS_NAMES[to]} can't take a handoff: its threads are started in its own app.` });
       const allowed = new Set([card.cwd, ...getSnapshot().folders.map((f) => f.path)].filter(Boolean));
       if (folder && !allowed.has(folder)) return send(res, 400, { error: 'Pick one of the listed folders.' });
       try {
@@ -668,6 +707,7 @@ async function handle(req, res) {
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
       if (!LANES[to]) return send(res, 400, { error: 'Unknown agent.' });
       if (!connectedLanes().includes(to)) return send(res, 409, { error: `${HARNESS_NAMES[to]} isn't running right now.` });
+      if (typeof LANES[to].mod.startSession !== 'function') return send(res, 409, { error: `${HARNESS_NAMES[to]} can't be handed a task from the board: its threads are started in its own app.` });
       const problem = cannotDelegate(card, to, HARNESS_NAMES);
       if (problem) return send(res, 409, { error: problem });
       const allowed = new Set([card.cwd, ...getSnapshot().folders.map((f) => f.path)].filter(Boolean));
@@ -687,7 +727,7 @@ async function handle(req, res) {
     }
     // Send a helper's result back to the chat that asked, as your reply (after you checked it).
     if (p === '/api/delegate/result' && req.method === 'POST') {
-      const { id, text, confirm } = await readJson(req);
+      const { id, text, confirm, seen } = await readJson(req);
       const helper = findCard(id || '');
       if (!helper) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
       const record = await delegations.forHelper(helper);
@@ -697,6 +737,7 @@ async function handle(req, res) {
       if (!from.canReply || typeof LANES[from.harness].mod.send !== 'function') {
         return send(res, 409, { error: `${from.replyBlockedReason || 'The board cannot send to the chat that asked.'} Copy the report and paste it there.` });
       }
+      { const moved = cardMoved(from, seen); if (moved) return send(res, 409, { error: moved }); }
       if (from.pendingPrompt) return send(res, 409, { error: `${HARNESS_NAMES[from.harness]} is showing an approval right now. Answer that first, then send the result.` });
       const body = String(text || '').trim();
       if (!body) return send(res, 400, { error: 'Type a message first.' });
@@ -775,18 +816,22 @@ async function handle(req, res) {
     // Suggested reply for a card that needs you: written by the one-shot side chat when you ask for it.
     // A POST, so it needs the page token like every action (it spends a little model usage).
     if (p === '/api/suggest' && req.method === 'POST') {
-      const { id } = await readJson(req);
+      const { id, draft } = await readJson(req);
       const card = findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
-      // Any card where the agent spoke last and is waiting: Blocked, Review, or an Update (a report you may still answer).
-      if (!card.canReply || !['blocked', 'review', 'update'].includes(card.status)) return send(res, 409, { error: 'No suggestion for this card.' });
-      const key = suggestKey(card);
+      // Any chat you can reply to, whatever its status.
+      if (!card.canReply) return send(res, 409, { error: 'No suggestion for this card.' });
+      // What you had typed so far goes along: the suggestion is built on it.
+      const typed = typeof draft === 'string' ? draft : '';
+      const key = suggestKey(card, typed);
       if (suggestions.has(key)) return send(res, 200, { suggestion: suggestions.get(key) });
       const agent = suggestAgent(card);
       if (!agent) return send(res, 409, { error: 'Suggested replies need a Claude Code account (Settings → Agents).' });
       if (!connectedLanes().includes(agent)) return send(res, 409, { error: `${HARNESS_NAMES[agent] || 'That agent'} is not connected right now.` });
       try {
-        const suggestion = cleanSuggestion(await LANES[agent].mod.sideAsk({ context: suggestPrompt(card), model: config.suggest.model }));
+        // A reply built on your draft may run as long as the draft plus a little.
+        const suggestion = cleanSuggestion(await LANES[agent].mod.sideAsk({ context: suggestPrompt(card, typed), model: config.suggest.model }),
+          typed ? 1500 : undefined);
         if (suggestions.size > 200) suggestions.delete(suggestions.keys().next().value);
         if (suggestion) suggestions.set(key, suggestion);
         return send(res, 200, { suggestion });
@@ -797,11 +842,11 @@ async function handle(req, res) {
     // Defer: tell the agent to hold off (leaving a menu with Esc first), then keep the card closed until your own
     // last message in that chat changes or you tap Resume.
     if (p === '/api/defer' && req.method === 'POST') {
-      const { id, confirm, expectPrompt, expectText } = await readJson(req);
+      const { id, confirm, expectPrompt, expectText, seen } = await readJson(req);
       const card = findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
       if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
-      const changed = deferMismatch(card, { expectPrompt, expectText });
+      const changed = deferMismatch(card, { expectPrompt, expectText }) || cardMoved(card, seen);
       if (changed) return send(res, 409, { error: changed });
       const lane = LANES[card.harness].mod;
       if (!canDefer(card) || typeof lane.defer !== 'function') return send(res, 409, { error: `The board can't defer this ${HARNESS_NAMES[card.harness]} chat. Answer it in its own window.` });
@@ -818,10 +863,11 @@ async function handle(req, res) {
     }
     // Resume a deferred card: tell the agent to pick it back up, and put the card back on the board.
     if (p === '/api/resume' && req.method === 'POST') {
-      const { id, confirm } = await readJson(req);
+      const { id, confirm, seen } = await readJson(req);
       const card = findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
       if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
+      { const moved = cardMoved(card, seen); if (moved) return send(res, 409, { error: moved }); }
       if (!card.deferred || !card.canReply) return send(res, 409, { error: 'Only a deferred chat the board can type into can be resumed here.' });
       try {
         await LANES[card.harness].mod.send(card, { kind: 'reply', message: RESUME_MESSAGE, expectPrompt: false, expectText: '' });
@@ -874,10 +920,14 @@ async function handle(req, res) {
       return sendFile(res, file, 'image/png');
     }
     if (p === '/api/action' && req.method === 'POST') {
-      const { id, kind, text, confirm, expectPrompt, expectText, images: imageIds } = await readJson(req);
+      const { id, kind, text, confirm, expectPrompt, expectText, images: imageIds, option, seen } = await readJson(req);
       const card = findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
+      { const moved = cardMoved(card, seen); if (moved) return send(res, 409, { error: moved }); }
       if (!Object.hasOwn(ACTION_TEXT, kind)) return send(res, 400, { error: 'Unknown action' });
+      // Approve with another "Yes…" row of a permission menu: only a row the card itself offers.
+      const yesRow = option === undefined ? null : (card.approveOptions || []).find((o) => o.index === option);
+      if (option !== undefined && (kind !== 'approve' || !yesRow)) return send(res, 409, { error: 'That option is not on the card any more. Nothing was pressed. Refresh.' });
       let images;
       try { images = resolveImages(UPLOADS_DIR, imageIds); } catch (e) { return send(res, 400, { error: e.message }); }
       if (images.length && kind === 'approve') return send(res, 400, { error: 'Images go with a reply, not an approval.' });
@@ -890,11 +940,11 @@ async function handle(req, res) {
       if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
       const message = ACTION_TEXT[kind](body);
       const request = card.approvalStyle === 'request';
-      const logged = (expectPrompt && kind === 'approve' ? (request ? '[approved the pending request once]' : '[pressed Yes on the approval menu]')
+      const logged = (expectPrompt && kind === 'approve' ? (request ? '[approved the pending request once]' : `[pressed ${yesRow ? `“${yesRow.label}”` : 'Yes'} on the approval menu]`)
         : expectPrompt && kind === 'changes' ? (request ? `[denied the pending request] ${message}` : `[pressed No on the approval menu] ${body}`) : message)
         + imagesLogged(images);
       try {
-        const result = await LANES[card.harness].mod.send(card, { kind, message, images, expectPrompt: !!expectPrompt, expectText: String(expectText || '') });
+        const result = await LANES[card.harness].mod.send(card, { kind, message, images, expectPrompt: !!expectPrompt, expectText: String(expectText || ''), ...(yesRow ? { option: yesRow.index } : {}) });
         await audit({ kind, harness: card.harness, session: card.ref, title: card.title, message: logged, ok: true });
         refresh().catch(() => {});
         return send(res, 200, { ok: true, sent: logged, output: result?.output || '' });
@@ -941,7 +991,7 @@ async function handle(req, res) {
       const body = await readJson(req);
       const card = findCard(body.id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
-      const problem = checkChoice(card, body);
+      const problem = checkChoice(card, body) || cardMoved(card, body.seen);
       if (problem) return send(res, 409, { error: problem });
       if (!card.canReply) return send(res, 409, { error: card.replyBlockedReason || 'This lane cannot receive answers from the board.' });
       const q = card.question;

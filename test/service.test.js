@@ -26,3 +26,24 @@ test('both shipped templates fill completely with the values install-service giv
   const hermes = fs.readFileSync(path.join(ROOT, 'launchd/agenthub-hermes-dashboard.plist.template'), 'utf8');
   assert.doesNotMatch(fillTemplate(hermes, { LABEL: 'local.agenthub.hermes-dashboard', HOME: '/Users/you', ROOT: '/Users/you/agenthub', PORT: 9119 }), /__[A-Z]+__/);
 });
+
+test('reloading a launchd service waits until the old one is gone, and tries the load again when launchd is not ready', async () => {
+  const { reloadLaunchAgent } = await import('../lib/service.js');
+  const calls = [];
+  let stillLoaded = 2; // launchd needs two looks before the old service is gone
+  let refusals = 1; // and refuses the first load
+  const exec = (cmd, args) => {
+    calls.push(args[0]);
+    if (args[0] === 'print' && stillLoaded-- <= 0) throw new Error('Could not find service');
+    if (args[0] === 'bootstrap' && refusals-- > 0) throw Object.assign(new Error('failed'), { stderr: 'Bootstrap failed: 5: Input/output error' });
+    return '';
+  };
+  let waited = 0;
+  reloadLaunchAgent('local.agenthub', '/tmp/example.plist', { uid: 501, exec, wait: (ms) => { waited += ms; } });
+  assert.deepEqual(calls, ['bootout', 'print', 'print', 'print', 'bootstrap', 'bootstrap']);
+  assert.equal(waited, 200 + 200 + 1000);
+  // launchd never takes it: a plain message with launchd's own words, after five tries.
+  const never = (cmd, args) => { if (args[0] !== 'bootout') throw Object.assign(new Error('failed'), { stderr: 'Bootstrap failed: 5: Input/output error\n' }); return ''; };
+  assert.throws(() => reloadLaunchAgent('local.agenthub', '/tmp/example.plist', { uid: 501, exec: never, wait: () => {} }),
+    /would not load local\.agenthub: Bootstrap failed: 5/);
+});

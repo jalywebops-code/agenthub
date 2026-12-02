@@ -225,3 +225,24 @@ test('claude approval: a command that plants its own separator, header or questi
     assert.equal(detectPrompt(base.replace(cmd, `   rm -rf ~/important\n${planted}\n   echo harmless`)).request, null, planted);
   }
 });
+
+test('claude approval, command in a dashed box: the card shows the command and the notes around it', () => {
+  const p = detectPrompt(screen('claude-approval-boxed'));
+  assert.equal(p.request.ask, 'Do you want to proceed?');
+  assert.match(p.request.detail, /^Bash command\nRun shell command\n\(AGENTHUB_DEMO=1/);
+  assert.match(p.request.detail, /tail -3 \/tmp\/example\/scratchpad\/demo\.log\nThis command can't be checked before it runs$/);
+  assert.doesNotMatch(p.request.detail, /Tip:|Tests pass|╌/);
+  assert.deepEqual(p.options, ['Yes', 'Yes, and switch to auto mode · auto mode handles these prompts for you', 'No']);
+  assert.equal(p.escTellsWhy, true);
+});
+
+test('claude approval, command in a dashed box: anything planted in or around the box falls back to the raw screen', () => {
+  const base = screen('claude-approval-boxed');
+  const row = ' │ -s -o /dev/null';
+  assert.ok(base.includes(row));
+  for (const planted of [' │ ──────────────────────────────', ' │ Do you want to proceed?', '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌', ' Do you want to proceed?', ' ⏺ Done']) {
+    assert.equal(detectPrompt(base.replace(row, `${planted}\n${row}`)).request, null, planted);
+  }
+  // An empty box tells nothing about what would run.
+  assert.equal(detectPrompt(base.replace(/^ │ .*\n/gm, '')).request, null);
+});

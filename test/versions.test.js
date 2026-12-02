@@ -44,3 +44,9 @@ test('every Claude Code account: one --version call through its own command, rea
     assert.equal(parseVersion(a.id, ['2.1.327 (Claude Code)']).version, '2.1.327');
   }
 });
+
+test('Muse Code: version only, and the board never updates it', () => {
+  const v = parseVersion('muse', ['Muse Code 1.4.25 (1.4.25-R9361.1)']);
+  assert.equal(v.version, '1.4.25');
+  assert.equal(v.updateCommand, '');
+});
