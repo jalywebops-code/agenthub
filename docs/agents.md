@@ -106,9 +106,10 @@ a signed-in account. If one of them fails for you, the card says why and nothing
 ## Cursor, Goose and other agents that speak ACP
 
 Many coding agents can be driven by a program through the open [Agent Client Protocol](https://agentclientprotocol.com):
-Cursor's command-line agent (`agent acp`), Goose (`goose acp`), and others such as Gemini CLI and OpenCode (see each
-one's own docs for its ACP mode). Add one in Settings → Agent settings → **Add another agent…**: a name, its command
-and its arguments. Detect offers Cursor and Goose when it finds them. Each agent you add gets its own button and cards.
+Cursor's command-line agent (`agent acp`), Goose (`goose acp`), Gemini CLI (`gemini --acp`), and others such as
+OpenCode (see each one's own docs for its ACP mode). Add one in Settings → Agent settings → **Add another agent…**: a
+name, its command and its arguments. Detect offers Cursor, Goose and Gemini CLI when it finds them. Each agent you add
+gets its own button and cards.
 
 - **The board starts the agent itself** and works with it in the folder you pick in **New chat**. Every permission it asks
   for (run a command, change a file, …) comes to you as a card; **Approve** picks its "allow once", **Answer** any choice
@@ -120,15 +121,16 @@ and its arguments. Detect offers Cursor and Goose when it finds them. Each agent
   from the board; its desktop chats and terminal chats don't appear. An agent that does offer a list shows its chats.
 - **Not answerable here:** an approval waiting in a terminal session someone else is running. The agent only asks the
   program that started the turn.
-- **Sign in first.** The board does not log in for you. For Cursor run `agent login` in a terminal; the agent's own
-  message is shown if it isn't signed in.
+- **Sign in first.** The board does not log in for you. For Cursor run `agent login` in a terminal, for Gemini CLI run
+  `gemini` once; the agent's own message is shown if it isn't signed in.
 - The agent runs with your environment minus AgentHub's own secrets, and with no file or terminal access granted to it
   through the board.
 - Ask isn't offered for these agents (the protocol has no read-only question).
 
 Checked against Cursor's real `agent acp`: it starts, reports what it can do, and refuses a new chat with its own sign-in
 message when signed out. Replies, approvals and history were checked only against a stand-in built from the protocol,
-not yet with a signed-in agent. If one fails for you, the card says why.
+not yet with a signed-in agent. Gemini CLI's `--acp` flag is the one its own docs give; it was not run here (older
+versions called it `--experimental-acp`). If one fails for you, the card says why.
 
 ## Slack: agents that live in Slack
 

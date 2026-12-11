@@ -12,12 +12,12 @@ import { fakeTmux } from './helpers/fake-tmux.js';
 fakeTmux();
 
 /** A config folder with one live (this process) session and its transcript. */
-function configDir(root, name, sessionId, cwd) {
+function configDir(root, name, sessionId, cwd, entrypoint = 'cli') {
   const dir = path.join(root, name);
   fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'projects', 'x'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'sessions', `${sessionId}.json`),
-    JSON.stringify({ pid: process.pid, sessionId, cwd, kind: 'interactive', status: 'idle', statusUpdatedAt: Date.now() }));
+    JSON.stringify({ pid: process.pid, sessionId, cwd, kind: 'interactive', entrypoint, status: 'idle', statusUpdatedAt: Date.now() }));
   const ts = new Date().toISOString();
   fs.writeFileSync(path.join(dir, 'projects', 'x', `${sessionId}.jsonl`), [
     { type: 'user', cwd, timestamp: ts, message: { role: 'user', content: `hello from ${sessionId}` } },
@@ -31,6 +31,7 @@ const A = configDir(root, 'a', 'a1', '/tmp/project-a');
 const B = configDir(root, 'b', 'b1', '/tmp/project-b');
 const C = configDir(root, 'c', 'c1', '/x/Clients/west-coast/site');
 const D = configDir(root, 'd', 'd1', '/x/Clients');
+const E = configDir(root, 'e', 'e1', '/tmp/project-e', 'claude-desktop');
 
 // Two example accounts: a personal one and a work one (ids and labels come from each install's setup).
 const personal = (extra = {}) => ({ id: 'personal', label: 'Claude Personal', bin: 'claude', dirs: [A], ...extra });
@@ -63,6 +64,17 @@ test('a read-only session in the read-only root itself is labelled by that folde
   assert.equal((await lane.collect()).cards.find((c) => c.ref === 'd1').readOnly, 'Clients');
   const named = createClaudeLane(work({ readOnlyDirs: [D], readOnlyRoot: '/x/Clients', readOnlyTag: 'Tools', readOnlyName: 'All clients' }));
   assert.equal((await named.collect()).cards.find((c) => c.ref === 'd1').readOnly, 'All clients');
+});
+
+test('a session started in the Claude app is tagged and told to be answered there', async () => {
+  const cards = (await createClaudeLane(personal({ dirs: [A, E] })).collect()).cards;
+  const app = cards.find((c) => c.ref === 'e1');
+  const term = cards.find((c) => c.ref === 'a1');
+  assert.equal(app.inApp, true);
+  assert.equal(app.canReply, false);
+  assert.match(app.replyBlockedReason, /Claude app/);
+  assert.equal(term.inApp, false);
+  assert.match(term.replyBlockedReason, /tmux/);
 });
 
 test('ownsConfigDir: an unset CLAUDE_CONFIG_DIR means ~/.claude', () => {

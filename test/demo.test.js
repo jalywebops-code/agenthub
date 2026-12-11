@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDemoLane, demoUsage } from '../lib/demo.js';
 
-const KEYS = ['claude', 'claude-work', 'codex', 'hermes', 'openclaw'];
+const KEYS = ['claude', 'claude-work', 'acp-gemini', 'codex', 'hermes', 'openclaw'];
 const all = async () => (await Promise.all(KEYS.map((k) => createDemoLane(k, k).collect()))).flatMap((r) => r.cards);
 
 test('the demo shows an approval, a question with options, running, idle and done chats', async () => {

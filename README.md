@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  Works with <b>Claude Code</b> · <b>Codex</b> · <b>Hermes</b> · <b>OpenClaw</b> · <b>Muse Code</b> · <b>Cursor</b> and other <b>ACP</b> agents · agents in <b>Slack</b><br>
+  Works with <b>Claude Code</b> · <b>Codex</b> · <b>Hermes</b> · <b>OpenClaw</b> · <b>Muse Code</b> · <b>Cursor</b>, <b>Gemini CLI</b> and other <b>ACP</b> agents · agents in <b>Slack</b><br>
   <sub>Several accounts from one provider can run side by side, and built so more agents plug in: each one is a single small module.</sub>
 </p>
 
@@ -124,7 +124,9 @@ So I built AgentHub: the same idea, on the phone and computer you already have. 
 - Press the small arrow on an agent for its details, to re-check it, to restart the Hermes or OpenClaw gateway, or to hide it on
   this device
 - Several Claude Code accounts side by side, each with its own coloured tag; read-only folders of tool sessions shown
-  with their own label
+  with their own label; chats started in the Claude app are marked as such
+- Cursor, Goose, Gemini CLI and other agents that speak the Agent Client Protocol: Detect offers the ones it finds, or
+  add any other by hand in Settings
 - Agent versions in Settings, with a note when an update is available (AgentHub never updates your agents)
 - A welcome that finds your agents and says exactly what each one needs next; Detect again any time
 
@@ -186,8 +188,8 @@ its data in a throwaway folder — it never reads or changes anything real. (Eve
 
 ## Install
 
-**Needs:** macOS or Linux · Node.js 20+ · tmux · at least one of Claude Code, Codex, Hermes, OpenClaw or
-Muse Code.
+**Needs:** macOS or Linux · Node.js 20+ · tmux · at least one of Claude Code, Codex, Hermes, OpenClaw,
+Muse Code, or an ACP agent such as Cursor or Gemini CLI.
 Optional: Tailscale (phone access), Chrome or Chromium (link previews).
 
 ```bash
@@ -283,7 +285,7 @@ your own devices can reach it. See [phone access](docs/phone-access.md).
 ## Guides
 
 - [Setting up](docs/setup.md): install, the service, Settings, which files stay private.
-- [Agents](docs/agents.md): what each card can do, tmux, several Claude accounts, plan usage, Hermes, OpenClaw, Muse Code, Cursor and other ACP agents, agents in Slack.
+- [Agents](docs/agents.md): what each card can do, tmux, several Claude accounts, plan usage, Hermes, OpenClaw, Muse Code, Cursor, Gemini CLI and other ACP agents, agents in Slack.
 - [Phone access](docs/phone-access.md): Tailscale, HTTPS, the Home Screen app, home Wi-Fi.
 - [Security](docs/security.md): the PIN, who can act, what leaves your computer.
 
@@ -301,8 +303,8 @@ before sending a change.
 
 ## Not affiliated
 
-AgentHub is an independent project. It is not made by or affiliated with Anthropic, OpenAI, Nous Research or the makers
-of Hermes, OpenClaw, Muse Code, Cursor or Slack; their names are used only to say which agents it works with.
+AgentHub is an independent project. It is not made by or affiliated with Anthropic, OpenAI, Google, Nous Research or the
+makers of Hermes, OpenClaw, Muse Code, Cursor or Slack; their names are used only to say which agents it works with.
 
 ## License
 

@@ -124,3 +124,14 @@ test('Cursor and Goose are offered as Agent Client Protocol agents when found, n
   assert.equal(detect(have, computer({ programs })).some((i) => i.id === 'acp:cursor-agent'), false);
   assert.equal(detect(defaultSetup(), computer({ programs: [`${HOME}/.local/bin/claude`] })).some((i) => i.agent === 'acp'), false);
 });
+
+test('Gemini CLI is offered as an Agent Client Protocol agent with its own flag, never ticked, and not twice', () => {
+  const programs = [`${HOME}/.local/bin/claude`, '/opt/homebrew/bin/gemini'];
+  const gemini = detect(defaultSetup(), computer({ programs })).find((i) => i.id === 'acp:gemini');
+  assert.equal(gemini.suggested, false);
+  assert.deepEqual(gemini.change, { agents: { addAcp: [{ label: 'Gemini CLI', command: '/opt/homebrew/bin/gemini', args: ['--acp'] }] } });
+  // already there under another name, by its command: not offered again
+  const have = defaultSetup();
+  have.agents.acp = [{ id: 'acp-gemini', label: 'Gemini', command: '/opt/homebrew/bin/gemini', args: ['--acp'], enabled: true }];
+  assert.equal(detect(have, computer({ programs })).some((i) => i.id === 'acp:gemini'), false);
+});

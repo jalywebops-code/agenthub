@@ -30,6 +30,12 @@ test('an action from another site, or with no origin, is refused', async () => {
   assert.equal((await demo.request('POST', '/api/refresh', { body: {}, headers: { origin: null } })).status, 403);
 });
 
+test('the demo board has an Agent Client Protocol agent (Gemini CLI) beside the built-in ones', async () => {
+  const b = await board();
+  assert.deepEqual([b.lanes['acp-gemini'].name, b.lanes['acp-gemini'].kind], ['Gemini CLI', 'acp']);
+  assert.ok(b.cards.some((c) => c.harness === 'acp-gemini'));
+});
+
 test('approve: every guard answers before anything reaches the agent', async () => {
   const c = await card((x) => x.needsApproval);
   const before = await turns(c.id);

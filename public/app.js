@@ -930,9 +930,15 @@ function delegationLine(c) {
   return h('p', { class: 'handoff to' }, `Task from ${HARNESS[d.from.harness]} · ${d.from.title}${done}`);
 }
 
-function cardEl(c) {
-  // Read-only sessions (an account's read-only folders in the setup) show their tag and sub-folder instead.
+/** Where a card's session works: read-only sessions (an account's read-only folders in the setup) show their tag and
+ * sub-folder instead, and sessions started in the Claude app say so. */
+function whereOf(c) {
   const where = c.readOnly ? `${c.readOnlyTag || 'Read-only'} · ${c.readOnly}` : folderName(c.cwd) || c.project;
+  return c.inApp ? `Claude app · ${where}` : where;
+}
+
+function cardEl(c) {
+  const where = whereOf(c);
   return h('article', { class: `card ${c.needsApproval ? 'approval' : c.status}${c.status === 'working' && !c.closedAt ? ' glow' : ''}`, 'data-id': c.id, 'data-agent': c.harness, 'data-kind': kindOf(c.harness), 'data-accent': laneOf(c.harness).accent || null, 'aria-label': `${c.title}, ${HARNESS[c.harness]}, ${c.needsApproval ? 'needs approval' : STATUS_LABEL[c.status]}` },
     h('header', { class: 'card-head' },
       agentIcon(c.harness),
@@ -1264,7 +1270,7 @@ function compactRow(c, inColumn) {
     onclick: () => (inColumn ? openCard(c) : toggleRow(c.id)) },
   h('span', { class: 'row-head' }, agentIcon(c.harness), acctBadge(c.harness),
     h('span', { class: 'row-title' }, c.title), statusPill(c)),
-  inColumn ? h('span', { class: 'row-where' }, c.readOnly ? `${c.readOnlyTag || 'Read-only'} · ${c.readOnly}` : folderName(c.cwd) || c.project) : null,
+  inColumn ? h('span', { class: 'row-where' }, whereOf(c)) : null,
   asked ? h('span', { class: 'row-line you' }, `You: ${asked}`) : null,
   said ? h('span', { class: `row-line said${waits ? ' ends' : ''}` }, h('span', {}, said)) : null);
   return h('article', { class: `card compact ${c.needsApproval ? 'approval' : c.status}`, 'data-id': c.id, 'data-agent': c.harness,
@@ -2840,7 +2846,8 @@ function openAcpAgent(s, a) {
     local ? h('details', {}, h('summary', {}, 'What to type, and what it can do'),
       h('ul', {},
         h('li', {}, 'Cursor: command ', h('code', {}, 'agent'), ', arguments ', h('code', {}, 'acp'), '. Sign in once first by running ', h('code', {}, 'agent login'), ' in a terminal.'),
-        h('li', {}, 'Goose: command ', h('code', {}, 'goose'), ', arguments ', h('code', {}, 'acp'), '. Others (Gemini CLI, OpenCode…): see the agent\'s own docs for its ACP or "Agent Client Protocol" mode.'),
+        h('li', {}, 'Goose: command ', h('code', {}, 'goose'), ', arguments ', h('code', {}, 'acp'), '.'),
+        h('li', {}, 'Gemini CLI: command ', h('code', {}, 'gemini'), ', arguments ', h('code', {}, '--acp'), '. Sign in once first by running ', h('code', {}, 'gemini'), ' in a terminal. Others (OpenCode…): see the agent\'s own docs for its ACP or "Agent Client Protocol" mode.'),
         h('li', {}, 'You start chats from the board (New chat). AgentHub shows those, and an agent\'s older chats only if it can list them.'),
         h('li', {}, 'Every permission the agent asks for comes to you as a card. A chat open in the agent\'s own terminal can\'t be answered from here.'))) : null,
     h('label', { class: 'nc-field' }, h('span', {}, 'Name'), name),
