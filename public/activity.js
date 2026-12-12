@@ -121,3 +121,21 @@ export function columnOf(c) {
   if (c.needsApproval || c.status === 'blocked') return 'blocked';
   return ['review', 'update', 'working'].includes(c.status) ? c.status : 'quiet';
 }
+
+/**
+ * Cards you just answered, kept off the board until the agent's own state moves (its activity changes) or `ms` pass.
+ * Without it a card hangs on the board after you answered, and you may answer it twice (which costs tokens).
+ */
+export function createGoneCards(ms = 20000, now = () => Date.now()) {
+  const gone = new Map(); // card id -> { until, activity }
+  return {
+    hide(c) { gone.set(c.id, { until: now() + ms, activity: c.lastActivity || 0 }); },
+    show(c) { gone.delete(c.id); },
+    isGone(c) {
+      const g = gone.get(c.id);
+      if (!g) return false;
+      if (now() > g.until || (c.lastActivity || 0) !== g.activity) { gone.delete(c.id); return false; }
+      return true;
+    },
+  };
+}

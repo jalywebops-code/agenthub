@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitWaiting, sortCards } from '../lib/status.js';
+import { splitWaiting, sortCards, uniqueById } from '../lib/status.js';
 
 const one = (c) => splitWaiting([{ status: 'waiting', ...c }])[0].status;
 
@@ -66,4 +66,12 @@ test('a chat you paused is parked (idle, Paused), even when its reply lists what
   const approval = card('Pause after this deploy.', "I'll wait for your approval to deploy.", { needsApproval: true });
   splitWaiting([approval]);
   assert.equal(approval.status, 'blocked');
+});
+
+test('uniqueById keeps each chat once, at its latest activity, in the original order', () => {
+  const cards = [
+    { id: 'a', lastActivity: 5 }, { id: 'b', lastActivity: 9 }, { id: 'a', lastActivity: 7 }, { id: 'c', lastActivity: 1 }, { id: 'b', lastActivity: 2 },
+  ];
+  assert.deepEqual(uniqueById(cards), [{ id: 'a', lastActivity: 7 }, { id: 'b', lastActivity: 9 }, { id: 'c', lastActivity: 1 }]);
+  assert.deepEqual(uniqueById([]), []);
 });

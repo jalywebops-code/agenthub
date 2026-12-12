@@ -50,7 +50,7 @@ test('ports and the Hermes dashboard address', () => {
 test('adding a Claude account gives it a lasting id from its name', () => {
   const { setup, error } = at({ agents: { addClaude: { label: 'Claude Work', command: '~/bin/claude-work', configDir: '~/.claude-work', folderArg: true, tag: 'WRK', accent: 'blue-yellow' } } });
   assert.equal(error, undefined);
-  assert.deepEqual(setup.agents.claude[1], { id: 'claude-work', label: 'Claude Work', command: '~/bin/claude-work', configDir: '~/.claude-work', folderArg: true, tag: 'WRK', accent: 'blue-yellow', readOnly: [] });
+  assert.deepEqual(setup.agents.claude[1], { id: 'claude-work', label: 'Claude Work', command: '~/bin/claude-work', configDir: '~/.claude-work', folderArg: true, tag: 'WRK', accent: 'blue-yellow', source: 'manual', readOnly: [] });
   // A second one with a similar name gets its own id.
   const again = applyChanges(setup, { agents: { addClaude: { label: 'Work', command: '~/.local/bin/claude', configDir: '~/.claude-other' } } }, { local: true, checks });
   assert.equal(again.setup.agents.claude[2].id, 'claude-work-2');

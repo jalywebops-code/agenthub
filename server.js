@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { config, ROOT } from './lib/config.js';
 import { demoRefusal, demoVersions } from './lib/demo.js';
 import { writeFileAtomicSync } from './lib/atomic.js';
-import { refresh, getSnapshot, pageIsCurrent, findCard, startPolling, publicCard, LANES, RESTARTABLE, delegations, readNow, schedule } from './lib/board.js';
+import { onBoard, refresh, getSnapshot, pageIsCurrent, findCard, startPolling, publicCard, LANES, RESTARTABLE, delegations, readNow, schedule } from './lib/board.js';
 import { CONTINUE_MESSAGE } from './lib/schedule.js';
 import { askAgent, HARNESS_NAMES } from './lib/ask.js';
 import { handOff } from './lib/handoff.js';
@@ -24,13 +24,14 @@ import { STATIC_COMMANDS } from './lib/commands.js';
 import { triageText, triageHtml } from './lib/triage.js';
 import * as closedCards from './lib/closed.js';
 import { DEFER_MESSAGE, RESUME_MESSAGE, canDefer, deferMismatch } from './lib/defer.js';
-import { suggestPrompt, cleanSuggestion, suggestKey, suggestAgent } from './lib/suggest.js';
+import { suggestPrompt, suggestNewChatPrompt, suggestKey, suggestAgent, cleanSuggestion, cleanDraft, PURPOSES, maxFor } from './lib/suggest.js';
 
 // Suggested replies, one per agent message (bounded).
 const suggestions = new Map();
 import { run } from './lib/util.js';
 import { checkChoice, cardMoved, replyChoiceMessage, stillAsking } from './lib/choices.js';
 import { checkNewChat, chatTitle } from './lib/newchat.js';
+import { createProjectFolder, forgetFolderList } from './lib/projects.js';
 import { saveImage, resolveImages, pruneImages, MAX_IMAGE_BYTES } from './lib/uploads.js';
 import { cardsForAge } from './lib/status.js';
 import { encodeBody } from './lib/http.js';
@@ -41,12 +42,17 @@ import { bots as slackBots } from './lib/lanes/slack.js';
 import { hasToken as hasSlackToken, checkToken as checkSlackToken, saveToken as saveSlackToken, removeToken as removeSlackToken } from './lib/slack_token.js';
 import { isHomeInterface } from './lib/platform.js';
 import { restartBoard } from './lib/service.js';
-import { detect, mergeChanges, detectEnv } from './lib/detect.js';
+import { detect, mergeChanges, detectEnv, warmShellPath } from './lib/detect.js';
+import { testAgent } from './lib/agent_test.js';
 import { welcomeChecks } from './lib/welcome.js';
 import { keychainService } from './lib/usage.js';
 import { serviceLabel } from './lib/service.js';
 import { versions } from './lib/versions.js';
-import { hashPin, verifyPin, validPin, isHashed, actionToken, checkAction, failureKeys, changePin, saveFailures, loadFailures, cookieName } from './lib/auth.js';
+import { hashPin, verifyPin, validPin, isHashed, actionToken, checkAction, failureKeys, changePin, saveFailures, loadFailures, cookieName, makeSessionCookie, readSessionCookie, SESSION_MAX_AGE, tokenMatches } from './lib/auth.js';
+import { createDeviceStore, describeBrowser } from './lib/devices.js';
+import { createSessionStore, IDLE_CHOICES } from './lib/sessions.js';
+import { createNotifier, messageFor } from './lib/notify.js';
+import { verifyRegistration, verifyAssertion, newChallenge, fromB64u } from './lib/webauthn.js';
 
 // ---------- secrets kept on this computer only ----------
 fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
@@ -65,21 +71,75 @@ if (PIN_HASH && !isHashed(PIN_HASH)) {
 }
 let SECRET = readOrCreate('secret', () => crypto.randomBytes(32).toString('hex')); // replaced by a PIN change
 // Login cookie names come from cookieName(host) in lib/auth.js (one per port).
-const COOKIE_DAYS = 365;
-
-function sign(value) { return crypto.createHmac('sha256', SECRET).update(value).digest('hex'); }
-function makeCookie() {
-  const exp = String(Date.now() + COOKIE_DAYS * 86400000);
-  return `${exp}.${sign(exp)}`;
+// Device trust (lib/devices.js): who may start a session. Kept apart from the PIN and the secret, so a PIN change
+// signs everyone out without making you pair every device again.
+const DEVICES = createDeviceStore(path.join(config.dataDir, 'devices.json'));
+const makeCookie = (deviceId = '') => makeSessionCookie(SECRET, { deviceId });
+// "You are needed" alerts (lib/notify.js): told after every read of the agents, never in the demo.
+const NOTIFY = createNotifier(path.join(config.dataDir, 'notify.json'));
+if (!config.demo) onBoard((snap) => { NOTIFY.observe(snap.cards).catch((e) => console.error('[notify]', e.message)); });
+// Strict sessions and passkeys (lib/sessions.js): sessions held only in memory, passkey public keys on disk.
+const SESSIONS = createSessionStore(path.join(config.dataDir, 'passkeys.json'));
+/** The login cookie's verdict. A cookie of a revoked device never works; in enforce mode only a trusted device's does. */
+function sessionOf(raw) {
+  const text = String(raw || '');
+  const strict = SESSIONS.mode === 'strict';
+  // A strict login is "s.<random id>" known only to this program's memory; a legacy one is a signed cookie. Each mode
+  // refuses the other's, so switching mode signs everybody out.
+  const s = text.startsWith('s.') ? (strict ? SESSIONS.check(text.slice(2)) : { valid: false, deviceId: '' })
+    : strict ? { valid: false, deviceId: '' } : readSessionCookie(text, SECRET);
+  if (!s.valid) return s;
+  if (s.deviceId ? !DEVICES.isTrusted(s.deviceId) : DEVICES.mode === 'enforce') return { valid: false, deviceId: '' };
+  return s;
 }
-function cookieValid(raw) {
-  if (!raw) return false;
-  const [exp, mac] = raw.split('.');
-  if (!exp || !mac || Number(exp) < Date.now()) return false;
-  const want = Buffer.from(sign(exp));
-  const got = Buffer.from(mac);
-  return want.length === got.length && crypto.timingSafeEqual(want, got);
+/** Answer with a new login for `deviceId`: the cookie, and the action token the page keeps (in memory only when strict). */
+function issueSession(req, res, name, deviceId = '', body = {}) {
+  const old = readCookie(req, name);
+  if (old.startsWith('s.')) SESSIONS.end(old.slice(2));
+  const strict = SESSIONS.mode === 'strict';
+  const fresh = strict ? `s.${SESSIONS.create(deviceId)}` : makeCookie(deviceId);
+  const secure = req.headers['x-forwarded-proto'] === 'https' || !!req.headers['tailscale-user-login'];
+  // The action token is handed out only here: the page keeps it (separate per port), so a cookie that leaks to another
+  // site on the same host name can't be used to act.
+  return send(res, 200, { ok: true, ...body, session: SESSIONS.mode, token: actionToken(fresh, SECRET) }, {
+    'Set-Cookie': `${name}=${fresh}; Path=/; HttpOnly; SameSite=Strict${strict ? '' : `; Max-Age=${SESSION_MAX_AGE}`}${secure ? '; Secure' : ''}`,
+  });
 }
+/** After the PIN or a passkey was right: apply device trust, then log in (or make the device wait for approval). */
+async function finishLogin(req, res, name, device, how) {
+  const ip = clientIp(req);
+  const peer = req.socket.remoteAddress || '';
+  const message = how === 'passkey' ? '[logged in with a passkey]' : '[logged in]';
+  // A device the board knows gets a login tied to it; an unknown one depends on the mode.
+  if (device && DEVICES.verify(device.id, device.secret)) {
+    audit({ kind: 'login', message, ok: true, ip, peer }).catch(() => {});
+    return issueSession(req, res, name, device.id);
+  }
+  const mode = DEVICES.mode;
+  if (mode === 'enforce') {
+    // The computer itself is always trusted after its PIN: it is where new devices are approved.
+    if (isLocalRequest(req) && device) {
+      const added = DEVICES.add({ ...device, name: 'This computer' });
+      if (!added.error) {
+        await audit({ kind: 'device-trusted', message: '[this computer trusted itself]', ok: true, peer });
+        return issueSession(req, res, name, device.id);
+      }
+    }
+    const asked = device ? DEVICES.request({ ...device, name: String(device.name || '').trim() || describeBrowser(req.headers['user-agent']), where: isLocalRequest(req) ? 'this computer' : `network ${ip}` }) : { error: 'Reload the page: this browser has not set up its device identity yet.' };
+    if (asked.error) return send(res, 409, { error: asked.error });
+    await audit({ kind: 'device-pending', message: `[new device waiting for approval: ${asked.words}]`, ok: true, ip, peer });
+    return send(res, 202, { pending: true, pairId: asked.pairId, claim: asked.claim, words: asked.words });
+  }
+  if (mode === 'warn') await audit({ kind: 'unknown-device', message: `[login from a device that is not trusted: ${describeBrowser(req.headers['user-agent'])}]`, ok: true, ip, peer });
+  audit({ kind: 'login', message, ok: true, ip, peer }).catch(() => {});
+  return issueSession(req, res, name);
+}
+/** The site name and origin a passkey is tied to: the page's own address (a passkey set up elsewhere never works here). */
+function relyingParty(req) {
+  return { rpId: String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase(), origin: String(req.headers.origin || '') };
+}
+// In strict mode every request needs the page's token, reads too, except these (a picture tag cannot send it).
+const STRICT_OPEN = new Set(['/api/hello', '/api/preview-img']);
 function readCookie(req, name) {
   const header = req.headers.cookie || '';
   for (const part of header.split(';')) {
@@ -302,10 +362,10 @@ function setupView(s, local = false) {
     agents: [
       fixed('hermes', 'Hermes', ['dashboardUrl', 'launcher', 'kanbanRoot']),
       fixed('openclaw', 'OpenClaw', ['bin', 'port']),
-      ...s.agents.claude.map((a) => ({ key: a.id, kind: 'claude', label: a.label || a.id, enabled: a.enabled !== false, model: a.model || '',
+      ...s.agents.claude.map((a) => ({ key: a.id, kind: 'claude', label: a.label || a.id, enabled: a.enabled !== false, model: a.model || '', source: a.source || '',
         paths: { command: a.command || '', configDir: a.configDir || '', folderArg: a.folderArg === true, tag: a.tag || '', accent: a.accent || '' } })),
       // Agents that speak the Agent Client Protocol: each one a lane of its own, added in Settings.
-      ...s.agents.acp.map((a) => ({ key: a.id, kind: 'acp', label: a.label || a.id, enabled: a.enabled !== false, // The arguments can hold keys: only the computer itself is told them.
+      ...s.agents.acp.map((a) => ({ key: a.id, kind: 'acp', label: a.label || a.id, enabled: a.enabled !== false, source: a.source || '', // The arguments can hold keys: only the computer itself is told them.
         paths: { command: a.command || '', args: local ? (a.args || []).join(' ') : '' } })),
       fixed('codex', 'Codex', ['command', 'sessionsDir']),
       fixed('muse', 'Muse Code', ['command']),
@@ -392,7 +452,7 @@ async function handle(req, res) {
     const refusal = demoRefusal({ method: req.method, path: p, host: req.headers.host, origin: req.headers.origin, port: config.port });
     if (refusal) return send(res, 403, { error: refusal });
   }
-  const authed = config.demo || cookieValid(cookie);
+  const authed = config.demo || sessionOf(cookie).valid;
 
   if (req.method === 'POST') {
     if (!(req.headers['content-type'] || '').startsWith('application/json')) return send(res, 415, { error: 'JSON only' });
@@ -404,7 +464,8 @@ async function handle(req, res) {
 
   // Before any login: has a PIN been set, and is this browser on the computer itself? (The page shows "Create your
   // PIN" only then; anywhere else it says to create it on the computer.)
-  if (p === '/api/hello' && req.method === 'GET') return send(res, 200, { needsPin: !config.demo && !PIN_HASH, here: isLocalRequest(req), demo: config.demo });
+  if (p === '/api/hello' && req.method === 'GET') return send(res, 200, { needsPin: !config.demo && !PIN_HASH, here: isLocalRequest(req), demo: config.demo,
+    session: SESSIONS.mode, idleMinutes: SESSIONS.idleMinutes, passkey: SESSIONS.passkeysFor(relyingParty(req).rpId).length > 0 });
   // The first PIN, from the browser (the welcome): only while there is none, only from the computer itself, only from
   // the board's own page (a site open in the same browser can't do it), and you are logged in right away.
   if (p === '/api/first-pin' && req.method === 'POST') {
@@ -421,17 +482,15 @@ async function handle(req, res) {
       writeFileAtomicSync(file, value);
     }
     await audit({ kind: 'pin-created', message: '[first PIN created on this computer]', ok: true, peer: req.socket.remoteAddress || '' });
-    const fresh = makeCookie();
-    return send(res, 200, { ok: true, token: actionToken(fresh, SECRET) }, {
-      'Set-Cookie': `${COOKIE_NAME}=${fresh}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${COOKIE_DAYS * 86400}`,
-    });
+    return issueSession(req, res, COOKIE_NAME);
   }
   if (p === '/api/login' && req.method === 'POST') {
     const ip = clientIp(req);
     const keys = failureKeys({ peer: req.socket.remoteAddress || '', forwarded: req.headers['x-forwarded-for'] });
     // Read the body first, then check-compare-record with no await in between, so parallel
     // requests can't all slip past the limit before any failure is counted.
-    const { pin } = await readJson(req);
+    const { pin, device: sent } = await readJson(req);
+    const device = sent && typeof sent === 'object' && !Array.isArray(sent) ? sent : null;
     if (tooManyFailures(keys)) {
       await audit({ kind: 'login-refused', message: '[too many wrong PINs]', ok: false, ip, peer: req.socket.remoteAddress || '' });
       return send(res, 429, { error: 'Too many wrong PINs. Wait 10 minutes.' });
@@ -442,14 +501,47 @@ async function handle(req, res) {
       audit({ kind: 'login-failed', message: '[wrong PIN]', ok: false, ip, peer: req.socket.remoteAddress || '' }).catch(() => {});
       return send(res, 401, { error: 'Wrong PIN' });
     }
-    const secure = req.headers['x-forwarded-proto'] === 'https' || !!req.headers['tailscale-user-login'];
-    const fresh = makeCookie();
-    audit({ kind: 'login', message: '[logged in]', ok: true, ip, peer: req.socket.remoteAddress || '' }).catch(() => {});
-    // The action token is handed out only here, in the login answer: the page keeps it in its own storage (separate
-    // per port), so a cookie that leaks to another site on the same host name can't be used to act.
-    return send(res, 200, { ok: true, token: actionToken(fresh, SECRET) }, {
-      'Set-Cookie': `${COOKIE_NAME}=${fresh}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${COOKIE_DAYS * 86400}${secure ? '; Secure' : ''}`,
-    });
+    return finishLogin(req, res, COOKIE_NAME, device, 'PIN');
+  }
+  // Unlock with a passkey (Face ID / Touch ID). The challenge is single use; a wrong answer counts against the same limit
+  // as a wrong PIN, so a passkey is no softer a target than the PIN.
+  if (p === '/api/webauthn/login-options' && req.method === 'POST') {
+    const keys = failureKeys({ peer: req.socket.remoteAddress || '', forwarded: req.headers['x-forwarded-for'] });
+    if (tooManyFailures(keys)) return send(res, 429, { error: 'Too many wrong tries. Wait 10 minutes.' });
+    const { rpId } = relyingParty(req);
+    const keysHere = SESSIONS.passkeysFor(rpId);
+    if (!keysHere.length) return send(res, 404, { error: 'No passkey is set up for this address. Use the PIN.' });
+    return send(res, 200, { challenge: SESSIONS.challenge('login', rpId, newChallenge()), rpId, allow: keysHere.map((k) => k.id) });
+  }
+  if (p === '/api/webauthn/login' && req.method === 'POST') {
+    const ip = clientIp(req);
+    const keys = failureKeys({ peer: req.socket.remoteAddress || '', forwarded: req.headers['x-forwarded-for'] });
+    const body = await readJson(req);
+    if (tooManyFailures(keys)) return send(res, 429, { error: 'Too many wrong tries. Wait 10 minutes.' });
+    const { rpId, origin } = relyingParty(req);
+    const key = SESSIONS.passkey(String(body.id || ''), rpId);
+    const challenge = (() => { try { return JSON.parse(fromB64u(body.clientDataJSON || '').toString('utf8')).challenge; } catch { return ''; } })();
+    const fresh = typeof challenge === 'string' && SESSIONS.take(challenge, 'login', rpId);
+    const result = key && fresh
+      ? verifyAssertion({ clientDataJSON: fromB64u(body.clientDataJSON), authenticatorData: fromB64u(body.authenticatorData || ''), signature: fromB64u(body.signature || ''), challenge, origin, rpId, stored: key })
+      : { error: 'That passkey did not work.' };
+    if (result.error) {
+      recordFailure(keys);
+      audit({ kind: 'login-failed', message: '[passkey refused]', ok: false, ip, peer: req.socket.remoteAddress || '' }).catch(() => {});
+      return send(res, 401, { error: 'That passkey did not work. Use the PIN.' });
+    }
+    SESSIONS.usedPasskey(key.id, result.signCount);
+    const device = body.device && typeof body.device === 'object' && !Array.isArray(body.device) ? body.device : null;
+    return finishLogin(req, res, COOKIE_NAME, device, 'passkey');
+  }
+  // A new device that passed the PIN asks whether you approved it on the computer (its claim code is the proof it is the
+  // same device). The approval is handed over once, as a login tied to that device.
+  if (p === '/api/pair/claim' && req.method === 'POST') {
+    const { pairId, claim } = await readJson(req);
+    const r = DEVICES.claim(String(pairId || ''), String(claim || ''));
+    if (r.state !== 'approved') return send(res, 200, { state: r.state });
+    await audit({ kind: 'device-approved', message: '[a new device was approved and logged in]', ok: true, peer: req.socket.remoteAddress || '' });
+    return issueSession(req, res, COOKIE_NAME, r.deviceId, { state: 'approved' });
   }
 
   if (p.startsWith('/api/')) {
@@ -459,6 +551,123 @@ async function handle(req, res) {
     const refused = config.demo ? '' : checkAction({ method: req.method, path: p, origin: req.headers.origin, host: req.headers.host, cookie,
       token: req.headers['x-agenthub-token'] }, SECRET);
     if (refused) return send(res, 403, { error: refused, relogin: true });
+    // Strict sessions: reads need the page's token too, so a cookie alone (or a page that was locked) shows nothing.
+    if (!config.demo && SESSIONS.mode === 'strict' && req.method === 'GET' && !STRICT_OPEN.has(p) && !tokenMatches(cookie, req.headers['x-agenthub-token'], SECRET)) {
+      return send(res, 401, { error: 'Unlock required' });
+    }
+    // Lock now: this login ends here, and the page wipes its token.
+    if (p === '/api/lock' && req.method === 'POST') {
+      if (cookie.startsWith('s.')) SESSIONS.end(cookie.slice(2));
+      return send(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0` });
+    }
+    // Settings → Notifications. Anyone logged in may look and subscribe their own device; the Mac alert and the ntfy
+    // address (where the board sends) are for the computer AgentHub runs on.
+    if (p === '/api/notify' && req.method === 'GET') {
+      const here = isLocalRequest(req);
+      const v = NOTIFY.view();
+      return send(res, 200, { fromThisComputer: here, macAvailable: process.platform === 'darwin', mac: v.mac, publicKey: v.publicKey, devices: v.devices,
+        ntfy: { enabled: v.ntfy.enabled, set: !!v.ntfy.topic, url: here ? v.ntfy.url : '', topic: here ? v.ntfy.topic : '' } });
+    }
+    if (p === '/api/notify' && req.method === 'POST') {
+      const body = await readJson(req);
+      if (body.confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
+      const peer = req.socket.remoteAddress || '';
+      const here = isLocalRequest(req);
+      if (body.action === 'mac') {
+        if (!here) return send(res, 403, { error: 'The Mac alert is set on the computer AgentHub runs on.' });
+        NOTIFY.setMac(body.on === true);
+        await audit({ kind: 'notify', message: `[Mac alert ${body.on === true ? 'on' : 'off'}]`, ok: true, peer });
+        return send(res, 200, { ok: true });
+      }
+      if (body.action === 'ntfy') {
+        if (!here) return send(res, 403, { error: 'The ntfy address is set on the computer AgentHub runs on.' });
+        const r = NOTIFY.setNtfy({ enabled: body.enabled === true, url: String(body.url || ''), topic: String(body.topic || '') });
+        if (r.error) return send(res, 400, { error: r.error });
+        await audit({ kind: 'notify', message: `[ntfy ${body.enabled === true ? 'on' : 'off'}]`, ok: true, peer });
+        return send(res, 200, { ok: true });
+      }
+      if (body.action === 'subscribe') {
+        const r = NOTIFY.addSubscription({ endpoint: body.endpoint, p256dh: body.p256dh, auth: body.auth, name: body.name });
+        if (r.error) return send(res, 400, { error: r.error });
+        await audit({ kind: 'notify', message: '[a device subscribed to alerts]', ok: true, peer });
+        return send(res, 200, { ok: true });
+      }
+      if (body.action === 'unsubscribe') {
+        NOTIFY.removeSubscription(String(body.endpoint || ''));
+        await audit({ kind: 'notify', message: '[a device unsubscribed from alerts]', ok: true, peer });
+        return send(res, 200, { ok: true });
+      }
+      if (body.action === 'test') {
+        const results = await NOTIFY.fire(`Test: ${messageFor(2)}. This is how AgentHub will reach you.`);
+        await audit({ kind: 'notify', message: '[test alert sent]', ok: true, peer });
+        return send(res, 200, { ok: true, results });
+      }
+      return send(res, 400, { error: 'Unknown action.' });
+    }
+    // Settings → Security: passkeys and the session mode. Anyone logged in may look, set up a passkey on their own device
+    // and switch strict on; going back to legacy or lengthening the idle time is for the computer AgentHub runs on.
+    if (p === '/api/session' && req.method === 'GET') {
+      const { rpId } = relyingParty(req);
+      return send(res, 200, { mode: SESSIONS.mode, idleMinutes: SESSIONS.idleMinutes, idleChoices: IDLE_CHOICES, fromThisComputer: isLocalRequest(req), rpId,
+        passkeys: SESSIONS.list().map((k) => ({ id: k.id, name: k.name, addedAt: k.addedAt, lastUsed: k.lastUsed, here: k.rpId === rpId })) });
+    }
+    if (p === '/api/webauthn/register-options' && req.method === 'POST') {
+      // A passkey outlives a stolen login, so adding one asks for the PIN again (counted like any wrong PIN).
+      const { pin } = await readJson(req);
+      const keys = failureKeys({ peer: req.socket.remoteAddress || '', forwarded: req.headers['x-forwarded-for'] });
+      if (tooManyFailures(keys)) return send(res, 429, { error: 'Too many wrong PINs. Wait 10 minutes.' });
+      if (!verifyPin(String(pin || ''), PIN_HASH)) {
+        recordFailure(keys);
+        await audit({ kind: 'passkey-refused', message: '[wrong PIN when setting up a passkey]', ok: false, peer: req.socket.remoteAddress || '' });
+        return send(res, 403, { error: 'Enter your PIN to set up a passkey.' });
+      }
+      const { rpId } = relyingParty(req);
+      if (!/^[a-z0-9.-]+$/.test(rpId) || /^\d+(\.\d+){3}$/.test(rpId)) return send(res, 409, { error: 'Passkeys need a host name, not a number address. Open AgentHub at its Tailscale HTTPS address (…ts.net) or at localhost.' });
+      return send(res, 200, { challenge: SESSIONS.challenge('register', rpId, newChallenge()), rpId, user: crypto.randomBytes(16).toString('base64url'),
+        exclude: SESSIONS.passkeysFor(rpId).map((k) => k.id) });
+    }
+    if (p === '/api/webauthn/register' && req.method === 'POST') {
+      const body = await readJson(req);
+      const { rpId, origin } = relyingParty(req);
+      const challenge = (() => { try { return JSON.parse(fromB64u(body.clientDataJSON || '').toString('utf8')).challenge; } catch { return ''; } })();
+      if (typeof challenge !== 'string' || !SESSIONS.take(challenge, 'register', rpId)) return send(res, 400, { error: 'That request ran out. Try again.' });
+      const r = verifyRegistration({ clientDataJSON: fromB64u(body.clientDataJSON), attestationObject: fromB64u(body.attestationObject || ''), challenge, origin, rpId });
+      if (r.error) return send(res, 400, { error: r.error });
+      const added = SESSIONS.addPasskey({ ...r, rpId, name: body.name });
+      if (added.error) return send(res, 409, { error: added.error });
+      await audit({ kind: 'passkey-added', message: '[a passkey was set up]', ok: true, peer: req.socket.remoteAddress || '' });
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/session' && req.method === 'POST') {
+      const body = await readJson(req);
+      if (body.confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
+      const peer = req.socket.remoteAddress || '';
+      if (body.action === 'remove') {
+        const r = SESSIONS.removePasskey(String(body.id || ''));
+        if (r.error) return send(res, 404, { error: r.error });
+        await audit({ kind: 'passkey-removed', message: '[a passkey was removed]', ok: true, peer });
+        return send(res, 200, { ok: true });
+      }
+      if (body.action === 'idle') {
+        if (!isLocalRequest(req)) return send(res, 403, { error: 'The idle time is set on the computer AgentHub runs on.' });
+        const r = SESSIONS.setIdle(Number(body.minutes));
+        return r.error ? send(res, 400, { error: r.error }) : send(res, 200, { ok: true });
+      }
+      if (body.action === 'mode') {
+        const mode = body.mode === 'strict' ? 'strict' : body.mode === 'legacy' ? 'legacy' : '';
+        if (!mode) return send(res, 400, { error: 'Session mode is legacy or strict.' });
+        if (mode === 'legacy' && !isLocalRequest(req)) return send(res, 403, { error: 'Going back to the year-long login is done on the computer AgentHub runs on.' });
+        const deviceId = sessionOf(cookie).deviceId;
+        SESSIONS.setMode(mode);
+        // Old year-long cookies were signed with the old secret: a new one means none of them can come back to life
+        // when the mode is switched back.
+        SECRET = crypto.randomBytes(32).toString('hex');
+        writeFileAtomicSync(path.join(config.dataDir, 'secret'), SECRET);
+        await audit({ kind: 'session-mode', message: `[sessions set to ${mode}]`, ok: true, peer });
+        return issueSession(req, res, COOKIE_NAME, deviceId, { mode });
+      }
+      return send(res, 400, { error: 'Unknown action.' });
+    }
 
     if (p === '/api/board' && req.method === 'GET') {
       // Only the cards inside the chosen window go to the page (Blocked and Running always do), so a phone polling
@@ -507,6 +716,15 @@ async function handle(req, res) {
       writeSetup(SETUP_FILE, next);
       await audit({ kind: 'setup', message: `[Detect applied] ${picked.map((i) => i.label).join('; ')}`, ok: true });
       return restartToApply(res);
+    }
+    // Add an agent → Test connection: does this command (or address) answer? Starts nothing but a version check or the
+    // protocol's first hello, never a chat. This computer only: it runs the program you typed.
+    if (p === '/api/agent-test' && req.method === 'POST') {
+      if (!isLocalRequest(req)) return send(res, 403, { error: 'The connection test can only run on the computer AgentHub runs on.' });
+      const body = await readJson(req);
+      const result = await testAgent(body, { env: detectEnv(), knock });
+      await audit({ kind: 'agent-test', message: `[tested ${String(body.type || '').slice(0, 20)} ${String(body.command || body.url || body.port || '').slice(0, 80)}] ${result.message}`, ok: result.ok });
+      return send(res, 200, result);
     }
     // The welcome: each agent's state and next steps, tmux, and whether AgentHub already starts with the computer.
     if (p === '/api/welcome' && req.method === 'GET') {
@@ -581,6 +799,45 @@ async function handle(req, res) {
       if (restarting) setTimeout(() => restartBoard().catch((e) => console.error('[restart]', e.message)), 500);
       return;
     }
+    // Settings → Trusted devices. Anyone logged in may look; deciding (approve, reject, revoke, change the mode) is for
+    // the computer AgentHub runs on only.
+    if (p === '/api/devices' && req.method === 'GET') {
+      const here = isLocalRequest(req);
+      return send(res, 200, { mode: DEVICES.mode, devices: DEVICES.list(), waiting: here ? DEVICES.waiting() : [], fromThisComputer: here,
+        thisDevice: sessionOf(cookie).deviceId });
+    }
+    if (p === '/api/devices' && req.method === 'POST') {
+      if (!isLocalRequest(req)) return send(res, 403, { error: 'Devices can only be decided on the computer AgentHub runs on.' });
+      const body = await readJson(req);
+      if (body.confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
+      const peer = req.socket.remoteAddress || '';
+      if (body.action === 'approve' || body.action === 'reject') {
+        const r = DEVICES.decide(String(body.pairId || ''), body.action === 'approve');
+        if (r.error) return send(res, 409, { error: r.error });
+        await audit({ kind: `device-${body.action}`, message: `[a waiting device was ${body.action === 'approve' ? 'approved' : 'rejected'}]`, ok: true, peer });
+        return send(res, 200, { ok: true });
+      }
+      if (body.action === 'revoke') {
+        const r = DEVICES.revoke(String(body.id || ''));
+        if (r.error) return send(res, 404, { error: r.error });
+        await audit({ kind: 'device-revoked', message: '[a trusted device was revoked]', ok: true, peer });
+        return send(res, 200, { ok: true });
+      }
+      if (body.action === 'mode') {
+        const mode = String(body.mode || '');
+        if (mode === 'enforce') {
+          // Turn it on only with this browser's own identity, so this computer keeps its way in.
+          const added = body.device && typeof body.device === 'object' ? DEVICES.add({ ...body.device, name: 'This computer' }) : { error: 'Reload the page first: this browser has no device identity yet.' };
+          if (added.error) return send(res, 409, { error: added.error });
+        }
+        const r = DEVICES.setMode(mode);
+        if (r.error) return send(res, 400, { error: r.error });
+        await audit({ kind: 'device-mode', message: `[device trust set to ${mode}]`, ok: true, peer });
+        if (mode !== 'enforce') return send(res, 200, { ok: true, mode });
+        return issueSession(req, res, COOKIE_NAME, body.device.id, { mode });
+      }
+      return send(res, 400, { error: 'Unknown action.' });
+    }
     // Change the PIN from Settings: current PIN required; every other device is signed out (new signing secret);
     // this device gets a fresh login and action token so it keeps working.
     if (p === '/api/pin' && req.method === 'POST') {
@@ -601,14 +858,13 @@ async function handle(req, res) {
         const file = path.join(config.dataDir, name);
         writeFileAtomicSync(file, value);
       }
+      const thisDevice = sessionOf(cookie).deviceId;
+      SESSIONS.endAll(); // every strict session is signed out too (its token was made with the old secret)
+      SESSIONS.clearPasskeys(); // a passkey set up by someone else would otherwise outlive the PIN change: set them up again
       PIN_HASH = result.pinHash;
       SECRET = result.secret;
-      const fresh = makeCookie();
-      const secure = req.headers['x-forwarded-proto'] === 'https' || !!req.headers['tailscale-user-login'];
-      await audit({ kind: 'pin-changed', message: '[PIN changed; other devices signed out]', ok: true, peer: req.socket.remoteAddress || '' });
-      return send(res, 200, { ok: true, token: actionToken(fresh, SECRET) }, {
-        'Set-Cookie': `${COOKIE_NAME}=${fresh}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${COOKIE_DAYS * 86400}${secure ? '; Secure' : ''}`,
-      });
+      await audit({ kind: 'pin-changed', message: '[PIN changed; other devices and all passkeys signed out]', ok: true, peer: req.socket.remoteAddress || '' });
+      return issueSession(req, res, COOKIE_NAME, thisDevice);
     }
     // Restart AgentHub itself: answer first, then let launchd restart the service.
     if (p === '/api/restart-board' && req.method === 'POST') {
@@ -663,7 +919,7 @@ async function handle(req, res) {
       }
     }
     if (p === '/api/ask' && req.method === 'POST') {
-      const { id, agent, question } = await readJson(req);
+      const { id, agent, question, thread } = await readJson(req);
       const card = findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
       const q = String(question || '').trim();
@@ -671,7 +927,7 @@ async function handle(req, res) {
       if (q.length > 4000) return send(res, 400, { error: 'Question too long.' });
       if (!connectedLanes().includes(agent)) return send(res, 409, { error: `${HARNESS_NAMES[agent] || 'That agent'} is not connected right now.` });
       try {
-        const answer = await askAgent({ lanes: LANES, card, agent, question: q });
+        const answer = await askAgent({ lanes: LANES, card, agent, question: q, thread });
         await audit({ kind: 'ask', harness: agent, session: card.ref, title: card.title, message: q, ok: true });
         return send(res, 200, { answer, agent });
       } catch (e) {
@@ -816,22 +1072,26 @@ async function handle(req, res) {
     // Suggested reply for a card that needs you: written by the one-shot side chat when you ask for it.
     // A POST, so it needs the page token like every action (it spends a little model usage).
     if (p === '/api/suggest' && req.method === 'POST') {
-      const { id, draft } = await readJson(req);
-      const card = findCard(id || '');
+      const { id, draft, purpose: wanted, to, agent: agentName, folder } = await readJson(req);
+      const purpose = PURPOSES.has(wanted) ? wanted : 'reply';
+      // New chat has no chat yet: only what you typed (and the names of where it goes) is used.
+      const card = purpose === 'newchat' ? { title: '', harness: '' } : findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
-      // Any chat you can reply to, whatever its status.
-      if (!card.canReply) return send(res, 409, { error: 'No suggestion for this card.' });
+      // Replies need a chat you can reply to; tasks and questions only read the chat.
+      if (['reply', 'answer', 'changes'].includes(purpose) && !card.canReply) return send(res, 409, { error: 'No suggestion for this card.' });
       // What you had typed so far goes along: the suggestion is built on it.
       const typed = typeof draft === 'string' ? draft : '';
-      const key = suggestKey(card, typed);
+      if (purpose === 'newchat' && !cleanDraft(typed)) return send(res, 400, { error: 'Type a rough first message first; the suggestion tidies and completes it.' });
+      const named = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f"]/g, ' ').trim().slice(0, 40) : '');
+      const extra = { to: named(to && HARNESS_NAMES[to] ? HARNESS_NAMES[to] : to) };
+      const key = suggestKey(card, `${typed}${purpose === 'newchat' ? `|${named(agentName)}|${named(folder)}` : `|${extra.to}`}`, purpose);
       if (suggestions.has(key)) return send(res, 200, { suggestion: suggestions.get(key) });
       const agent = suggestAgent(card);
       if (!agent) return send(res, 409, { error: 'Suggested replies need a Claude Code account (Settings → Agents).' });
       if (!connectedLanes().includes(agent)) return send(res, 409, { error: `${HARNESS_NAMES[agent] || 'That agent'} is not connected right now.` });
       try {
-        // A reply built on your draft may run as long as the draft plus a little.
-        const suggestion = cleanSuggestion(await LANES[agent].mod.sideAsk({ context: suggestPrompt(card, typed), model: config.suggest.model }),
-          typed ? 1500 : undefined);
+        const context = purpose === 'newchat' ? suggestNewChatPrompt(typed, { agentName: named(agentName), folderLabel: named(folder) }) : suggestPrompt(card, typed, purpose, extra);
+        const suggestion = cleanSuggestion(await LANES[agent].mod.sideAsk({ context, model: config.suggest.model }), maxFor(purpose, typed));
         if (suggestions.size > 200) suggestions.delete(suggestions.keys().next().value);
         if (suggestion) suggestions.set(key, suggestion);
         return send(res, 200, { suggestion });
@@ -979,11 +1239,23 @@ async function handle(req, res) {
         const started = await lane.startSession({ title, message, images, cwd: folder });
         await audit({ kind: 'new-chat', harness: agent, session: started.ref || started.target || '', title, message: message + imagesLogged(images), ok: true, folder: body.folder || '' });
         refresh().catch(() => {});
-        return send(res, 200, { ok: true, ref: started.ref || '', paneId: started.paneId || '' });
+        return send(res, 200, { ok: true, ref: started.ref || '', paneId: started.paneId || '', ...(started.output ? { output: String(started.output).slice(0, 4000) } : {}) });
       } catch (e) {
         await audit({ kind: 'new-chat', harness: agent, session: '', title, message: message + imagesLogged(images), ok: false, error: e.message, folder: body.folder || '' });
         return send(res, 502, { error: `Not started: ${e.message}` });
       }
+    }
+
+    // Make an empty project folder inside the projects folder (New chat's "New folder…"). Confirmed, named, never a path.
+    if (p === '/api/project-folder' && req.method === 'POST') {
+      const { name, confirm } = await readJson(req);
+      if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
+      const made = createProjectFolder({ root: config.projectsRoot, name });
+      if (made.error) { await audit({ kind: 'project-folder', message: `[new folder refused] ${String(name || '').slice(0, 80)}`, ok: false, error: made.error }); return send(res, 400, { error: made.error }); }
+      forgetFolderList();
+      await audit({ kind: 'project-folder', message: `[new project folder] ${name}`, ok: true });
+      await refresh().catch(() => {});
+      return send(res, 200, { ok: true, path: made.path });
     }
 
     // Answer a multiple-choice question on a card. The question must still be exactly what you saw.
@@ -1023,6 +1295,8 @@ async function handle(req, res) {
   // Read-only triage summary (plain text, for anyone with the PIN). No actions.
   if ((p === '/triage' || p === '/triage.txt') && req.method === 'GET') {
     if (!authed) return send(res, 401, 'PIN required: open the board once on this device and log in, then come back.');
+    // A strict session needs the page's token on every read, which a plain address in a browser cannot send.
+    if (!config.demo && SESSIONS.mode === 'strict') return send(res, 403, 'Not available while strict sessions are on. Use the board.');
     const snap = getSnapshot();
     if (p === '/triage.txt') return send(res, 200, triageText(snap));
     res.writeHead(200, {
@@ -1102,6 +1376,13 @@ console.log(PIN_HASH ? '  Log in with your PIN on every device, this computer in
 console.log('');
 
 await buildIcons().catch((e) => console.error('[icons]', e.message));
+warmShellPath(); // so Detect and the welcome never block the board on a login shell
+// Agent versions take a login shell per agent: read them now and again before the 30-minute cache runs out, so
+// Settings never waits for them.
+if (!config.demo) {
+  versions().catch(() => {});
+  setInterval(() => versions({ fresh: true }).catch(() => {}), 25 * 60000).unref();
+}
 startPolling();
 
 // Planned Continues (lib/schedule.js): every 20 s, send those whose time has come, after reading the agents fresh so

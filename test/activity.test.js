@@ -144,3 +144,23 @@ test('every card lands in exactly one column', async () => {
   assert.equal(columnOf({ status: 'idle' }), 'quiet');
   assert.equal(columnOf({ status: 'done' }), 'quiet');
 });
+
+test('an answered card stays off the board until the agent moves or the time is up; a failed send brings it back', async () => {
+  const { createGoneCards } = await import('../public/activity.js');
+  let t = 1000;
+  const gone = createGoneCards(20000, () => t);
+  const card = { id: 'claude:1', lastActivity: 50 };
+  assert.equal(gone.isGone(card), false);
+  gone.hide(card);
+  assert.equal(gone.isGone(card), true);
+  assert.equal(gone.isGone({ id: 'claude:2', lastActivity: 50 }), false, 'only that card');
+  t += 19000;
+  assert.equal(gone.isGone(card), true, 'still the same state: still away');
+  assert.equal(gone.isGone({ ...card, lastActivity: 60 }), false, 'the agent moved: it can show again');
+  gone.hide(card);
+  gone.show(card);
+  assert.equal(gone.isGone(card), false, 'a failed send brings it back');
+  gone.hide(card);
+  t += 21000;
+  assert.equal(gone.isGone(card), false, 'after 20 seconds it can come back');
+});

@@ -103,12 +103,12 @@ This lane is new. Listing, reading, starting and releasing sessions were checked
 approvals and questions were checked only against a stand-in built from Muse Code's published protocol, not yet with
 a signed-in account. If one of them fails for you, the card says why and nothing is sent twice.
 
-## Cursor, Goose and other agents that speak ACP
+## Cursor, Goose, Antigravity and other agents that speak ACP
 
 Many coding agents can be driven by a program through the open [Agent Client Protocol](https://agentclientprotocol.com):
-Cursor's command-line agent (`agent acp`), Goose (`goose acp`), Gemini CLI (`gemini --acp`), and others such as
+Cursor's command-line agent (`agent acp`), Goose (`goose acp`), Gemini CLI (`gemini --acp`), Google Antigravity (`agy acp`), and others such as
 OpenCode (see each one's own docs for its ACP mode). Add one in Settings → Agent settings → **Add another agent…**: a
-name, its command and its arguments. Detect offers Cursor, Goose and Gemini CLI when it finds them. Each agent you add
+name, its command and its arguments. Detect offers Cursor, Goose, Gemini CLI and Antigravity when it finds them. Each agent you add
 gets its own button and cards.
 
 - **The board starts the agent itself** and works with it in the folder you pick in **New chat**. Every permission it asks

@@ -17,12 +17,14 @@
     "check": "node scripts/check-lanes.js",
     "test": "node --test test/*.test.js",
     "set-pin": "node scripts/set-pin.js",
+    "devices-reset": "node scripts/devices-reset.js",
     "set-slack-token": "node scripts/set-slack-token.js",
     "install-service": "node scripts/service.js install",
     "uninstall-service": "node scripts/service.js uninstall",
     "demo": "AGENTHUB_DEMO=1 AGENTHUB_PORT=4410 node server.js",
     "setup": "node scripts/setup.js",
-    "privacy-check": "node scripts/privacy-check.js"
+    "privacy-check": "node scripts/privacy-check.js",
+    "promote": "node scripts/promote-to-public.js"
   },
   "engines": {
     "node": ">=20"

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listProjects, projectForPath } from '../lib/projects.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { listProjects, projectForPath, folderNameProblem, createProjectFolder } from '../lib/projects.js';
 
 // An example install's grouping (the real one lives in each install's .data/setup.json).
 const data = {
@@ -45,4 +48,22 @@ test('chats inside hidden app folders are named after their own folder', () => {
   assert.equal(projectForPath('/Users/you/.codex/worktrees/a1b2/agenthub', c), 'agenthub');
   assert.equal(projectForPath('/Users/you/.hermes', c), 'Hermes');
   assert.equal(projectForPath('/Users/you/.hermes/profiles/builder', c), 'builder');
+});
+
+test('folder names: one plain name only', () => {
+  for (const bad of ['', ' ', ' a', 'a ', '.hidden', '..', '../x', 'a/b', 'a\\b', '-x', 'x'.repeat(65), 'a\nb']) assert.ok(folderNameProblem(bad), JSON.stringify(bad));
+  for (const ok of ['website', 'Tax 2026', 'my-app_v2', 'a.b', 'Café']) assert.equal(folderNameProblem(ok), '', ok);
+});
+
+test('createProjectFolder makes one folder inside the root and never overwrites or escapes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-proj-'));
+  try {
+    const made = createProjectFolder({ root, name: 'new-site' });
+    assert.equal(made.path, path.join(root, 'new-site'));
+    assert.ok(fs.statSync(made.path).isDirectory());
+    assert.match(createProjectFolder({ root, name: 'new-site' }).error, /already exists/);
+    assert.ok(createProjectFolder({ root, name: '../escape' }).error);
+    assert.ok(!fs.existsSync(path.join(root, '..', 'escape')));
+    assert.match(createProjectFolder({ root: path.join(root, 'nope'), name: 'x' }).error, /does not exist/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

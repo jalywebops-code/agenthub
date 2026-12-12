@@ -57,3 +57,35 @@ test('a suggestion built on a draft is kept apart from the plain one', () => {
   assert.equal(suggestKey(card, ' wait '), suggestKey(card, 'wait'));
   assert.equal(cleanSuggestion('x'.repeat(2000), 1500).length, 1500);
 });
+
+test('Request changes: the prompt says the user is declining, shows what is asked, and has its own cache key', () => {
+  const card = { id: 'c:1', title: 'Chat', lastReply: 'Shall I delete the build folder?', ask: 'Shall I delete the build folder?', pendingPrompt: 'rm -rf build' };
+  const text = suggestPrompt(card, '', 'changes');
+  assert.match(text, /NOT approving/);
+  assert.match(text, /rm -rf build/);
+  assert.match(text, /do this differently/);
+  assert.doesNotMatch(suggestPrompt(card, '', 'reply'), /NOT approving/);
+  assert.notEqual(suggestKey(card, '', 'changes'), suggestKey(card, '', 'reply'));
+  assert.equal(suggestKey(card, ''), suggestKey(card, '', 'reply'));
+});
+
+test('every box has its own prompt: a task for a handoff or helper, a question for Ask, a tidied first message for New chat', async () => {
+  const { suggestPrompt, suggestNewChatPrompt, suggestKey, PURPOSES, maxFor } = await import('../lib/suggest.js');
+  const card = { title: 'Pricing page', lastReply: 'The page is built. Tests not run yet.', ask: '' };
+  assert.match(suggestPrompt(card, '', 'handoff', { to: 'Codex' }), /task the user would give Codex/);
+  assert.match(suggestPrompt(card, '', 'delegate', { to: 'Claude' }), /one small task/);
+  assert.match(suggestPrompt(card, '', 'ask'), /one short question/);
+  assert.match(suggestPrompt(card, '', 'answer'), /next message/);
+  const built = suggestPrompt(card, 'run tests and fix', 'handoff', { to: 'Codex' });
+  assert.match(built, /run tests and fix/);
+  assert.match(built, /Output only the task itself/);
+  assert.doesNotMatch(suggestPrompt(card, '', 'ask'), /The user has started typing/);
+  const fresh = suggestNewChatPrompt('add dark mode', { agentName: 'Codex', folderLabel: 'example-site' });
+  assert.match(fresh, /add dark mode/);
+  assert.match(fresh, /Codex/);
+  assert.match(fresh, /example-site/);
+  assert.notEqual(suggestKey(card, 'x', 'handoff'), suggestKey(card, 'x', 'delegate'));
+  assert.ok(['reply', 'answer', 'changes', 'handoff', 'delegate', 'ask', 'newchat'].every((p) => PURPOSES.has(p)));
+  assert.equal(maxFor('handoff', ''), 800);
+  assert.equal(maxFor('reply', ''), undefined);
+});

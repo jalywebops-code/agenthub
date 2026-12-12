@@ -1,7 +1,8 @@
+import { splitWaiting } from '../lib/status.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { detectPrompt } from '../lib/tmux.js';
+import { detectPrompt, isUpdateScreen, UPDATE_SCREEN_NOTE } from '../lib/tmux.js';
 import { questionFromMenu, questionFromReply, checkChoice, replyChoiceMessage, stillAsking } from '../lib/choices.js';
 import { fakeTmux } from './helpers/fake-tmux.js';
 
@@ -152,4 +153,21 @@ test('a wrapped row that continues with footer-like words stays one row, and the
   assert.deepEqual(approveOptions(p), [{ index: 1, label: "Yes, and don't ask again for commands where you press enter to run rm in any folder" }]);
   assert.equal(p.options.length, 3);
   assert.match(p.options[2], /^No\b/);
+});
+
+test('an update screen is not an approval: it becomes a quiet Update card', () => {
+  assert.equal(isUpdateScreen(detectPrompt(screen('codex-numbered'))), true);
+  assert.equal(isUpdateScreen(detectPrompt(screen('codex-approval'))), false);
+  assert.equal(isUpdateScreen(null), false);
+  // what the Codex and Claude lanes build for it: waiting, no approval, no question, only the note
+  const [card] = splitWaiting([{ status: 'waiting', needsApproval: false, question: null, ask: '', lastReply: UPDATE_SCREEN_NOTE, closedAt: null }]);
+  assert.equal(card.status, 'update');
+});
+
+test('Hermes: a first message that is a slash command runs as a command, not as chat text', async () => {
+  const fs = await import('node:fs');
+  const bridge = fs.readFileSync(new URL('../lib/hermes_bridge.py', import.meta.url), 'utf8');
+  const lane = fs.readFileSync(new URL('../lib/lanes/hermes.js', import.meta.url), 'utf8');
+  assert.match(bridge, /if p\.get\('slash'\):[\s\S]*slash\.exec[\s\S]*else:[\s\S]*prompt\.submit/);
+  assert.match(lane, /const slash = !images\.length && await isCommand\(message\)/);
 });

@@ -10,6 +10,23 @@ AgentHub can act on your AI agents, so it is built to be reachable only by you.
 - **Wrong PINs are limited:** 5 per device per 10 minutes, and 20 per 10 minutes across all devices. Wrong PINs and
   logins are logged in `.data/actions.log`.
 - **A login lasts a year** in a cookie that only this site can read (HttpOnly, SameSite=Strict, Secure over HTTPS).
+- **Face ID / Touch ID and strict sessions (optional):** Settings → Security. A passkey set up on a phone or laptop
+  unlocks AgentHub with the device's own Face ID, Touch ID or screen lock; the PIN always still works. Passkeys need a
+  secure address: the Tailscale HTTPS address (`https://<computer>.<tailnet>.ts.net:4443`, see
+  [phone access](phone-access.md)) or `localhost`, never a plain number address, and a passkey works only at the
+  address it was set up at. Only its public key is stored (`.data/passkeys.json`). **Strict** sessions replace the
+  year-long login: a login lives only in the program's memory (a restart locks everything), the page keeps its key in
+  memory only, every request (reads too) needs that key, and AgentHub locks itself after sitting idle (1 to 60
+  minutes) or out of sight for that long. A wrong passkey counts against the same limit as a wrong PIN. Going back to
+  year-long logins, and the idle time, are set on the computer.
+- **Trusted devices (optional):** Settings → Trusted devices. With it **on**, a device the board has not seen
+  must be approved on the computer itself after the PIN: the new device and the computer show the same six words,
+  and you approve only if they match. Each browser keeps a random device id and secret; the board stores only the id
+  and a hash of the secret in `.data/devices.json`, so a PIN change does not make you pair everything again.
+  **Revoke** signs a device out at once. **Warn** lets unknown devices in but writes them to the log. The default is
+  **off**. What it stops: someone who learns your PIN starting a session from a new device. What it does not stop: a
+  login copied off a device you already trusted. If you get locked out, run `npm run devices-reset` in Terminal on
+  the computer.
 - **Only private networks:** this computer, Tailscale, and (only if you switch it on) your home Wi-Fi or another
   private address you choose. Requests are accepted only for the board's own host names. See
   [phone access](phone-access.md).

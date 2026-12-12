@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  Works with <b>Claude Code</b> · <b>Codex</b> · <b>Hermes</b> · <b>OpenClaw</b> · <b>Muse Code</b> · <b>Cursor</b>, <b>Gemini CLI</b> and other <b>ACP</b> agents · agents in <b>Slack</b><br>
+  Works with <b>Claude Code</b> · <b>Codex</b> · <b>Hermes</b> · <b>OpenClaw</b> · <b>Muse Code</b> · <b>Cursor</b>, <b>Gemini CLI</b>, <b>Antigravity</b> and other <b>ACP</b> agents · agents in <b>Slack</b><br>
   <sub>Several accounts from one provider can run side by side, and built so more agents plug in: each one is a single small module.</sub>
 </p>
 
@@ -287,6 +287,7 @@ your own devices can reach it. See [phone access](docs/phone-access.md).
 - [Setting up](docs/setup.md): install, the service, Settings, which files stay private.
 - [Agents](docs/agents.md): what each card can do, tmux, several Claude accounts, plan usage, Hermes, OpenClaw, Muse Code, Cursor, Gemini CLI and other ACP agents, agents in Slack.
 - [Phone access](docs/phone-access.md): Tailscale, HTTPS, the Home Screen app, home Wi-Fi.
+- [Alerts](docs/notifications.md): a chime, a Mac notification or a push to your phone when an agent needs you.
 - [Security](docs/security.md): the PIN, who can act, what leaves your computer.
 
 ## Development

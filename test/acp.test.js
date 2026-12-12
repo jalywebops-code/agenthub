@@ -172,11 +172,11 @@ const add = (changes, local = true) => applyChanges(defaultSetup(), { agents: ch
 
 test('setup: an agent is added with a name, command and arguments, and gets an id that never changes', () => {
   const r = add({ addAcp: { label: 'Cursor', command: 'agent', args: 'acp' } });
-  assert.deepEqual(r.setup.agents.acp, [{ id: 'acp-cursor', label: 'Cursor', command: 'agent', args: ['acp'], enabled: true }]);
+  assert.deepEqual(r.setup.agents.acp, [{ id: 'acp-cursor', label: 'Cursor', command: 'agent', args: ['acp'], source: 'manual', enabled: true }]);
   const two = applyChanges(r.setup, { agents: { addAcp: { label: 'Cursor Work', command: 'goose', args: ['acp'] } } }, { local: true, checks });
   assert.deepEqual(two.setup.agents.acp.map((a) => a.id), ['acp-cursor', 'acp-cursor-work']);
   const renamed = applyChanges(two.setup, { agents: { acp: [{ id: 'acp-cursor', label: 'Cursor IDE', args: 'acp --x' }] } }, { local: true, checks });
-  assert.deepEqual(renamed.setup.agents.acp[0], { id: 'acp-cursor', label: 'Cursor IDE', command: 'agent', args: ['acp', '--x'], enabled: true });
+  assert.deepEqual(renamed.setup.agents.acp[0], { id: 'acp-cursor', label: 'Cursor IDE', command: 'agent', args: ['acp', '--x'], source: 'manual', enabled: true });
   const gone = applyChanges(renamed.setup, { agents: { removeAcp: ['acp-cursor'] } }, { local: true, checks });
   assert.deepEqual(gone.setup.agents.acp.map((a) => a.id), ['acp-cursor-work']);
 });

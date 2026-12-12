@@ -20,7 +20,8 @@ Usage: python3 -I hermes_bridge.py <command>   (JSON params on stdin, one JSON a
   side     {key?, text}                         side question on the board's own hidden empty chat (read-only)
   slash    {key, profile?, text}                run one of Hermes's own slash commands in the session
   commands {}                                   Hermes's slash-command catalog (read-only)
-  create   {text, cwd?, images?}                start a new chat with a first message (New chat, Handoff, side chat);
+  create   {text, cwd?, images?, slash?}        start a new chat with a first message (New chat, Handoff, side chat);
+                                                slash: the message is one of Hermes's own commands: run it, don't send it as text;
                                                 Hermes names it (a title would make Hermes reuse an old chat)
   end      {key, profile?}                      end (close) a chat as Hermes's own client does; refused while running
   delete   {key}                                permanently delete one chat (only chats the user named)
@@ -368,8 +369,16 @@ async def cmd_create(client, p):
     sid = created['session_id']
     try:
         await attach_images(client, sid, p.get('images'))
-        await rpc(client, 'prompt.submit', session_id=sid, text=text,
-                  submission_id=f'agenthub-{uuid.uuid4()}', queued=True)
+        output = None
+        if p.get('slash'):
+            # A first message that is one of Hermes's own slash commands: run it as Hermes would, never as chat text
+            # (prompt.submit would hand "/goal …" to the model as plain words).
+            if not text.startswith('/'):
+                raise BridgeError('Slash commands start with /')
+            output = await rpc(client, 'slash.exec', session_id=sid, command=text)
+        else:
+            await rpc(client, 'prompt.submit', session_id=sid, text=text,
+                      submission_id=f'agenthub-{uuid.uuid4()}', queued=True)
         key = None
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 30
@@ -378,7 +387,7 @@ async def cmd_create(client, p):
             key = next((r.get('session_key') for r in rows if r.get('id') == sid and r.get('session_key')), None)
             if key is None:
                 await asyncio.sleep(1)
-        return {'session_id': sid, 'session_key': key}
+        return {'session_id': sid, 'session_key': key, **({'result': output} if p.get('slash') else {})}
     finally:
         sub = created.get('subscription_id')
         if sub:

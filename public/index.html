@@ -38,6 +38,7 @@
       <button type="button" class="refresh-btn theme-btn" id="themeBtn" aria-label="Switch to light mode" title="Switch to light mode"><svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></g></svg><svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
       <button type="button" class="refresh-btn clock-btn" id="refreshBtn" aria-label="Refresh: read every agent now" title="Refresh: read every agent now"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button type="button" class="new-chat" id="newChat" aria-label="Start a new chat">+ New<span class="nc-long"> chat</span></button>
+      <button type="button" class="gear" id="lockBtn" aria-label="Lock AgentHub" title="Lock AgentHub" hidden>🔒</button>
       <button type="button" class="gear" id="settingsBtn" aria-label="Settings" title="Settings">⚙︎</button>
     </div>
   </header>
@@ -136,6 +137,7 @@
     <form id="loginForm" class="login">
       <h2 id="loginTitle">Enter board PIN</h2>
       <p class="muted" id="loginNote">Every device logs in once with your board PIN, and stays logged in for a year.</p>
+      <button type="button" class="primary" id="passkeyGo" hidden>Unlock with Face ID / Touch ID</button>
       <label for="pin" class="sr-only">PIN</label>
       <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" pattern="[0-9]{4,12}" required>
       <label for="pin2" class="sr-only">The same PIN again</label>

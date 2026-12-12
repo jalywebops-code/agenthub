@@ -1,5 +1,5 @@
 // AgentHub board UI. Vanilla JS, no build step. All data rendered with textContent.
-import { activity, foldApplies, pickAge, cardActions, boardLayout, newestFirst, effectiveView, COLUMNS, columnOf, DEFER_TEXT, RESUME_TEXT, CONTINUE_TEXT } from './activity.js';
+import { activity, foldApplies, pickAge, cardActions, boardLayout, newestFirst, effectiveView, COLUMNS, columnOf, DEFER_TEXT, RESUME_TEXT, CONTINUE_TEXT, createGoneCards } from './activity.js';
 
 // Until the first board data arrives; then each agent's name comes from this install's setup (load()).
 const HARNESS = { hermes: 'Hermes', openclaw: 'OpenClaw', claude: 'Claude Code', codex: 'Codex', muse: 'Muse Code', slack: 'Slack' };
@@ -72,12 +72,12 @@ const short = (t) => fmtDur(Date.now() - t).split(' ')[0].replace('just', 'now')
 const when = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const folderName = (p) => (p ? p.replace(/\/+$/, '').split('/').pop() : '');
 
-function toast(msg) {
+function toast(msg, ms = 3200) {
   const t = $('toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove('show'), 3200);
+  toast.timer = setTimeout(() => t.classList.remove('show'), ms);
 }
 
 /**
@@ -118,23 +118,28 @@ function agentIcon(harness, cls = 'agent-icon') {
 // The token every action carries. The server hands it out only in the login answer; it is kept in this page's own
 // storage (separate for each port), never in a cookie, so a cookie that leaks elsewhere can't be used to act.
 const TOKEN_KEY = 'agenthub_action_token';
+// Strict sessions (Settings → Security): the token lives in this page's memory only, never in storage.
 function storedToken() {
+  if (state.strict) return '';
   try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
 }
 function storeToken(token) {
-  try { if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ }
+  try { if (token && !state.strict) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ }
 }
 
 async function api(path, opts = {}) {
-  const acting = opts.method === 'POST' && path !== '/api/login' && path !== '/api/first-pin' && !state.demo;
+  const open = path === '/api/login' || path === '/api/first-pin' || path === '/api/pair/claim' || path.startsWith('/api/webauthn/login');
+  const acting = opts.method === 'POST' && !open && !state.demo;
   const headers = opts.body ? { 'Content-Type': 'application/json' } : {};
   if (acting) {
     const token = state.token || storedToken();
     if (!token) { showLogin('Enter your PIN once more to act from this device.'); throw new Error('PIN required'); }
     headers['X-AgentHub-Token'] = token;
+  } else if (!open && (state.token || storedToken())) {
+    headers['X-AgentHub-Token'] = state.token || storedToken(); // strict sessions want it on reads too
   }
   const res = await fetch(path, { ...opts, headers, credentials: 'same-origin' });
-  if (res.status === 401 && path !== '/api/login') { state.token = ''; storeToken(''); showLogin(); throw new Error('PIN required'); }
+  if (res.status === 401 && !open) { state.token = ''; storeToken(''); showLogin(); throw new Error('PIN required'); }
   const data = await res.json().catch(() => ({}));
   if (res.status === 403 && data.relogin) {
     state.token = '';
@@ -201,6 +206,8 @@ async function load({ readNow = false } = {}) {
     state.data = fresh;
     if (fresh.welcome && !state.welcomeShown && !sheet.open) { state.welcomeShown = true; setTimeout(openWelcome, 300); }
     state.allCards = fresh.cards || [];
+    if (!state.deviceChecked) { state.deviceChecked = true; checkDevices(); } // does this computer need to watch for new devices?
+    noticeWaiting(state.allCards); // a chime and the tab count when something new needs you
     applyHidden();
     // Agent names come from this install's setup (e.g. each Claude account's own label).
     for (const [k, lane] of Object.entries(fresh.lanes || {})) if (lane.name) HARNESS[k] = lane.name;
@@ -308,7 +315,14 @@ function showLogin(why = '') {
   if (!$('login').open) $('login').showModal();
   $('pin').focus();
   // A brand-new board has no PIN yet: on the computer itself you create it here (the welcome's first step).
-  fetch('/api/hello').then((r) => r.json()).then((hello) => { if (hello.needsPin) createPinMode(hello.here); }).catch(() => {});
+  fetch('/api/hello').then((r) => r.json()).then((hello) => {
+    state.strict = hello.session === 'strict';
+    state.idleMinutes = hello.idleMinutes || 5;
+    if (hello.needsPin) { createPinMode(hello.here); return; }
+    // A passkey set up for this address: Face ID / Touch ID first, the PIN stays as the fallback.
+    $('passkeyGo').hidden = !(hello.passkey && window.PublicKeyCredential && window.isSecureContext);
+    if (state.strict && !why) $('loginNote').textContent = 'AgentHub is locked. Unlock it with your PIN' + ($('passkeyGo').hidden ? '.' : ' or this device.');
+  }).catch(() => {});
 }
 let creatingPin = false;
 function createPinMode(here) {
@@ -324,6 +338,109 @@ function createPinMode(here) {
   $('pin').setAttribute('autocomplete', 'new-password');
   $('loginGo').textContent = 'Create PIN';
 }
+// ---------- device identity (Settings → Trusted devices) ----------
+// A random id and secret kept in this browser. The board keeps only a hash of the secret; with device trust on, a device
+// it does not know has to be approved on the computer before it gets in.
+const DEVICE_KEY = 'agenthub_device';
+function deviceIdentity() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DEVICE_KEY) || 'null');
+    if (/^[a-f0-9]{32}$/.test(d?.id) && /^[a-f0-9]{64}$/.test(d?.secret)) return d;
+  } catch { /* none yet */ }
+  const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const d = { id: hex(16), secret: hex(32) };
+  try { localStorage.setItem(DEVICE_KEY, JSON.stringify(d)); } catch { /* private mode: this visit only */ }
+  return d;
+}
+
+/** The PIN was right but this device is new: show the words, wait for the computer to say yes (5 minutes at most). */
+async function waitForApproval(res) {
+  const note = $('loginNote');
+  const was = note.textContent;
+  $('pin').hidden = true;
+  $('loginGo').hidden = true;
+  note.textContent = `Waiting for approval on the computer AgentHub runs on. It shows these words: “${res.words}”. Approve it there only if they match.`;
+  try {
+    for (let i = 0; i < 160; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const r = await post('/api/pair/claim', { pairId: res.pairId, claim: res.claim });
+      if (r.state === 'approved') { state.token = r.token || ''; storeToken(state.token); return true; }
+      if (r.state === 'rejected') throw new Error('The computer said no. Nothing was shared.');
+      if (r.state === 'gone') throw new Error('The request ran out (it lasts 5 minutes). Enter your PIN to try again.');
+    }
+    throw new Error('Nobody approved it in time. Enter your PIN to try again.');
+  } finally {
+    note.textContent = was;
+    $('pin').hidden = false;
+    $('loginGo').hidden = false;
+  }
+}
+
+/** A login (PIN or passkey) was accepted: keep its token (in memory only when strict), open the board. */
+async function afterLogin(res) {
+  if (res.pending) await waitForApproval(res);
+  else { state.strict = res.session === 'strict'; state.token = res.token || ''; storeToken(state.token); }
+  $('pin').value = '';
+  $('login').close();
+  armIdle();
+  $('lockBtn').hidden = !state.strict;
+  await loadSettings();
+  load();
+}
+
+// ---------- passkeys and locking (Settings → Security) ----------
+const b64uToBuf = (t) => { const s = t.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(s + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0)).buffer; };
+const bufToB64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+async function unlockWithPasskey() {
+  $('loginError').textContent = '';
+  $('passkeyGo').disabled = true;
+  try {
+    const o = await post('/api/webauthn/login-options', {});
+    const cred = await navigator.credentials.get({ publicKey: { challenge: b64uToBuf(o.challenge), rpId: o.rpId, userVerification: 'required', timeout: 60000,
+      allowCredentials: o.allow.map((id) => ({ type: 'public-key', id: b64uToBuf(id) })) } });
+    const r = cred.response;
+    const res = await post('/api/webauthn/login', { id: bufToB64u(cred.rawId), clientDataJSON: bufToB64u(r.clientDataJSON), authenticatorData: bufToB64u(r.authenticatorData),
+      signature: bufToB64u(r.signature), device: deviceIdentity() });
+    await afterLogin(res);
+  } catch (e) {
+    $('loginError').textContent = e.name === 'NotAllowedError' ? 'Not unlocked. Try again, or use the PIN.' : e.message;
+  } finally {
+    $('passkeyGo').disabled = false;
+  }
+}
+$('passkeyGo').addEventListener('click', unlockWithPasskey);
+
+/** Lock: end this login on the server, forget the token, and wipe what the page shows. */
+async function lockNow(why = 'AgentHub is locked.') {
+  if (!state.token && !storedToken()) return;
+  try { await post('/api/lock', {}); } catch { /* the page locks either way */ }
+  state.token = '';
+  storeToken('');
+  state.data = null;
+  state.allCards = [];
+  if (sheet.open) sheet.close();
+  $('board').replaceChildren();
+  $('lockBtn').hidden = true;
+  showLogin(why);
+}
+$('lockBtn').addEventListener('click', () => lockNow('AgentHub is locked.'));
+
+// Strict sessions lock themselves: after the idle time with no touch or key, and after the page was out of sight that long.
+let idleTimer = 0;
+let hiddenAt = 0;
+function armIdle() {
+  clearTimeout(idleTimer);
+  if (!state.strict || !state.token) return;
+  idleTimer = setTimeout(() => lockNow('Locked after sitting idle.'), (state.idleMinutes || 5) * 60000);
+}
+for (const ev of ['pointerdown', 'keydown', 'touchstart', 'scroll']) document.addEventListener(ev, armIdle, { passive: true, capture: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (state.strict && state.token && hiddenAt && Date.now() - hiddenAt > (state.idleMinutes || 5) * 60000) lockNow('Locked while you were away.');
+  hiddenAt = 0;
+});
+
 $('loginForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   $('loginError').textContent = '';
@@ -341,12 +458,8 @@ $('loginForm').addEventListener('submit', async (ev) => {
       load();
       return;
     }
-    const res = await post('/api/login', { pin: $('pin').value.trim() });
-    state.token = res.token || '';
-    storeToken(state.token);
-    $('login').close();
-    await loadSettings();
-    load();
+    const res = await post('/api/login', { pin: $('pin').value.trim(), device: deviceIdentity() });
+    await afterLogin(res);
   } catch (e) {
     $('loginError').textContent = e.message;
   }
@@ -455,7 +568,24 @@ state.hidden = (() => { try { return new Set(JSON.parse(localStorage.getItem('ag
 const isHidden = (key) => state.hidden.has(key);
 /** The board's cards without those of agents hidden here (all of them stay in state.allCards). */
 function applyHidden() {
-  if (state.data) state.data.cards = (state.allCards || []).filter((c) => !isHidden(c.harness));
+  if (state.data) state.data.cards = (state.allCards || []).filter((c) => !isHidden(c.harness) && !isGone(c));
+}
+
+// ---------- a card you just answered leaves the board at once ----------
+// The agent takes a moment to move on, and a card that hangs there makes you wonder whether it went through and send it
+// twice (which costs tokens). So the card is taken off the board the moment you confirm. It stays away until the agent's
+// own state changes (its activity moves), and for at most 20 seconds; if the send fails it comes straight back.
+const gone = createGoneCards();
+const isGone = (c) => gone.isGone(c);
+function hideCardNow(c) {
+  gone.hide(c);
+  applyHidden();
+  render();
+}
+function showCardAgain(c) {
+  gone.show(c);
+  applyHidden();
+  render();
 }
 /** One "Show <agent>" switch per agent (the All button's menu and Settings → On this device). */
 /** Settings → Board → On this device: System (follows the device), Light or Dark. */
@@ -759,6 +889,7 @@ function questionBlock(c) {
 function openTypeAnswer(c) {
   const q = c.question;
   const ta = h('textarea', { rows: '4', maxlength: '2000', 'aria-label': 'Your answer', placeholder: 'Your answer…' });
+  const suggest = c.canReply ? suggestControl(ta, { label: 'Suggest an answer', body: () => ({ id: c.id, purpose: 'answer' }) }) : null;
   const next = h('button', { type: 'button', class: 'primary' }, 'Next');
   next.addEventListener('click', () => {
     const text = ta.value.trim();
@@ -768,6 +899,7 @@ function openTypeAnswer(c) {
         intro: `This types your answer into ${HARNESS[c.harness]}'s question in “${c.title}” and submits it. The agent will act on it.`,
         preview: `Question: ${(q.text || '').split('\n').pop()}\n\nYour answer: ${text}`,
         label: 'Send answer',
+        card: c,
         back: () => openTypeAnswer(c),
         act: async () => {
           await post('/api/choose', { id: c.id, pick: q.freeText, text, expect: q.expect, seen: c.seen, confirm: true });
@@ -778,7 +910,7 @@ function openTypeAnswer(c) {
       }),
       fullScreen(c));
   });
-  openSheet(`Your answer · ${c.title}`, h('p', { class: 'q-text' }, plain(q.text)), ta,
+  openSheet(`Your answer · ${c.title}`, h('p', { class: 'q-text' }, plain(q.text)), ta, suggest,
     h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel'), next));
   setTimeout(() => ta.focus(), 50);
 }
@@ -809,6 +941,7 @@ function openDecisions(c, answers, at = 0) {
   };
   const ta = h('textarea', { rows: '3', maxlength: '2000', 'aria-label': `Your answer to ${d.label}`, placeholder: 'Or type your answer…' });
   ta.value = answers[at] && !['Yes', 'No'].includes(answers[at]) ? answers[at] : '';
+  const suggest = c.canReply ? suggestControl(ta, { label: 'Suggest an answer', body: () => ({ id: c.id, purpose: 'answer' }) }) : null;
   const err = h('p', { class: 'error', role: 'alert' });
   const pick = (label) => h('button', { type: 'button', class: `opt${answers[at] === label ? ' picked' : ''}`, onclick: () => choose(label) },
     h('span', { class: 'opt-label' }, label));
@@ -817,6 +950,7 @@ function openDecisions(c, answers, at = 0) {
     h('p', { class: 'decision-text' }, plain(`${d.n}. ${d.text}`)),
     h('div', { class: 'question' }, pick('Yes'), pick('No')),
     ta,
+    suggest,
     err,
     h('div', { class: 'row' },
       at > 0 ? h('button', { type: 'button', onclick: () => openDecisions(c, answers, at - 1) }, 'Back') : h('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel'),
@@ -852,6 +986,7 @@ function openChoose(c, pick) {
       intro: `This answers ${HARNESS[c.harness]}'s question in “${c.title}”. The agent will act on it.`,
       preview,
       label: 'Send answer',
+      card: c,
       act: async () => {
         await post('/api/choose', { id: c.id, pick, expect: q.expect, seen: c.seen, confirm: true });
         state.ticks?.delete(`${c.id}|${q.expect}`);
@@ -1390,16 +1525,18 @@ function focusSheet() {
  * A two-step confirm: shows what will happen, runs `act` on the button (default "Send now"). `tone`: 'go' (green:
  * approve, continue, resume), 'danger' (red: end, remove) or nothing (purple). The button says what it does.
  */
-function confirmStep({ intro, preview, images = [], label = 'Send now', tone = '', act, back }) {
+function confirmStep({ intro, preview, images = [], label = 'Send now', tone = '', act, back, card = null }) {
   const err = h('p', { class: 'error', role: 'alert' });
   const go = h('button', { type: 'button', class: `primary${tone ? ` ${tone}` : ''}` }, label);
   go.addEventListener('click', async () => {
     go.disabled = true;
     const was = go.textContent;
     go.textContent = 'Working…';
+    if (card) hideCardNow(card); // answered: off the board now, back only if the send fails
     try {
       await act();
     } catch (e) {
+      if (card) showCardAgain(card);
       err.textContent = e.message;
       go.disabled = false;
       go.textContent = was;
@@ -1832,6 +1969,7 @@ function openAsk(c) {
   };
   select.addEventListener('change', syncMode);
   const ta = h('textarea', { 'aria-label': 'Your question', placeholder: 'e.g. What is this waiting on, and is it safe to approve?' });
+  const suggest = suggestControl(ta, { label: 'Suggest a question', body: () => ({ id: c.id, purpose: 'ask' }) });
   const err = h('p', { class: 'error', role: 'alert' });
   const ask = h('button', { type: 'button', class: 'primary' }, 'Ask');
   const out = h('div', { class: 'answer-area' });
@@ -1842,30 +1980,45 @@ function openAsk(c) {
     const agent = select.value;
     if (inRadio.checked) { askInSession(c, q, out); return; }
     ask.disabled = true;
-    out.replaceChildren(h('p', { class: 'muted' }, `${HARNESS[agent]} is thinking… (usually 5–60 seconds)`));
+    ta.value = ''; // the question is on screen below; the box is ready for the follow-up
+    drawThread(`${HARNESS[agent]} is thinking… (usually 5–60 seconds)`);
     try {
-      const { answer } = await post('/api/ask', { id: c.id, agent, question: q });
-      const canPost = c.canReply && !c.pendingPrompt;
-      out.replaceChildren(...[
-        h('div', { class: 'bubble' }, h('span', { class: 'who' }, `${HARNESS[agent]} · side chat (nothing was changed)`), answer),
-        h('div', { class: 'row' },
-          canPost ? h('button', { type: 'button', onclick: () => postAnswer(c, agent, q, answer) }, 'Post to this session…') : null,
-          h('button', { type: 'button', onclick: async () => { await navigator.clipboard?.writeText(answer).catch(() => {}); toast('Answer copied'); } }, 'Copy')),
-        canPost ? null : h('p', { class: 'note' }, c.pendingPrompt ? 'Answer the approval before posting into this session.' : c.replyBlockedReason),
-      ].filter(Boolean));
+      const { answer } = await post('/api/ask', { id: c.id, agent, question: q, thread: thread.slice(-4).map(({ q: tq, a }) => ({ q: tq, a })) });
+      thread.push({ q, a: answer, agent });
+      drawThread();
+      ta.placeholder = 'Ask a follow-up…';
     } catch (e) {
-      out.replaceChildren(h('p', { class: 'error' }, e.message));
+      ta.value = q; // keep what you typed so it can be sent again
+      drawThread();
+      out.append(h('p', { class: 'error' }, e.message));
     } finally {
       ask.disabled = false;
+      ta.focus();
     }
   });
+  // The side chat as a conversation: each question and answer stays on screen; ask again below to follow up. Posting an
+  // answer into the session is an option on an answer, never the only way on.
+  const thread = [];
+  function drawThread(thinking = '') {
+    const canPost = c.canReply && !c.pendingPrompt;
+    const shown = thread.map((t) => [
+      h('div', { class: 'bubble you' }, h('span', { class: 'who' }, 'You'), t.q),
+      h('div', { class: 'bubble' }, h('span', { class: 'who' }, `${HARNESS[t.agent]} · side chat (nothing was changed)`), t.a),
+      h('div', { class: 'row' },
+        canPost ? h('button', { type: 'button', onclick: () => postAnswer(c, t.agent, t.q, t.a) }, 'Post to this session…') : null,
+        h('button', { type: 'button', onclick: async () => { await navigator.clipboard?.writeText(t.a).catch(() => {}); toast('Answer copied'); } }, 'Copy')),
+    ]).flat();
+    out.replaceChildren(...shown,
+      thinking ? h('p', { class: 'muted', role: 'status' }, thinking) : null,
+      !thinking && thread.length && !canPost ? h('p', { class: 'note' }, c.pendingPrompt ? 'Answer the approval before posting into this session.' : c.replyBlockedReason) : null);
+  }
   openSheet(`Ask · ${c.title}`,
     h('label', { class: 'field' }, h('span', {}, 'Ask'), select),
     h('fieldset', { class: 'modes' }, h('legend', { class: 'sr-only' }, 'Where to ask'),
       h('label', { class: 'radio' }, sideRadio, h('span', {}, h('b', {}, 'Side chat'), ' — answers only, nothing is changed')),
       inLabel,
       inNote),
-    ta, err, h('div', { class: 'row' }, ask), out);
+    ta, suggest, err, h('div', { class: 'row' }, ask), out);
   syncMode();
   ta.focus();
 }
@@ -1910,11 +2063,12 @@ function openHandoff(c) {
   const sync = () => { folderField.hidden = !needsFolder(); };
   to.addEventListener('change', sync);
   const ta = h('textarea', { 'aria-label': 'Task for the new owner', placeholder: 'What should it do? e.g. Finish the pricing page, then run the tests.' });
+  const suggest = suggestControl(ta, { label: 'Suggest a task', body: () => ({ id: c.id, purpose: 'handoff', to: to.value }) });
   const err = h('p', { class: 'error', role: 'alert' });
   const next = h('button', { type: 'button', class: 'primary' }, 'Review…');
   const form = h('div', {},
     h('p', { class: 'muted' }, `The new agent gets this session's project, your last request, the last output and your task, and takes ownership. ${HARNESS[c.harness]} is told to stop. Ownership moves; it is never shared.`),
-    h('label', { class: 'field' }, h('span', {}, 'Hand off to'), to), folderField, ta, err, h('div', { class: 'row' }, next));
+    h('label', { class: 'field' }, h('span', {}, 'Hand off to'), to), folderField, ta, suggest, err, h('div', { class: 'row' }, next));
   next.addEventListener('click', () => {
     const task = ta.value.trim();
     if (!task) { err.textContent = 'Say what the new owner should do.'; return; }
@@ -1958,6 +2112,7 @@ function openDelegate(c, draft = '') {
   const ta = h('textarea', { 'aria-label': `Task for ${HARNESS[helper]}`, placeholder: `What should ${HARNESS[helper]} do?` });
   // Prefilled with what the agent asked for; you edit it. What you leave here is the helper's only instruction.
   ta.value = draft || c.ask || c.lastReply || '';
+  const suggest = suggestControl(ta, { label: 'Suggest a task', body: () => ({ id: c.id, purpose: 'delegate', to: helper }) });
   const folders = [...(c.cwd ? [{ label: `This session's folder · ${folderName(c.cwd)}`, path: c.cwd }] : []), ...(state.data.folders || []).filter((f) => f.path !== c.cwd)];
   const folder = h('select', { 'aria-label': 'Folder to work in' }, folders.map((f) => h('option', { value: f.path }, f.label)));
   const err = h('p', { class: 'error', role: 'alert' });
@@ -1965,6 +2120,7 @@ function openDelegate(c, draft = '') {
   const form = h('div', {},
     h('p', { class: 'muted' }, `${HARNESS[helper]} starts a new chat and does only what this box says. Trim it to the one thing to do. ${HARNESS[c.harness]} keeps its task and is told nothing; when ${HARNESS[helper]} is done, its card offers to send the result back here.`),
     ta,
+    suggest,
     folders.length ? h('label', { class: 'field' }, h('span', {}, 'Folder'), folder) : null,
     err, h('div', { class: 'row' }, next));
   next.addEventListener('click', async () => {
@@ -2096,8 +2252,10 @@ function openConfirmApprove(c, option = null) {
  * stays short; one tap opens it. When the card could not read the menu, it is shown open: read it before you answer.
  * It opens at its end, where the menu is.
  */
-function fullScreen(c) {
-  const told = !!c.request?.ask || (!!c.question && !c.question.unsupported);
+function fullScreen(c, { typed = false } = {}) {
+  // `typed`: you already wrote your own message in a box above, so the screen stays folded however well the card read the
+  // menu (you read the card to write it); one tap still opens it.
+  const told = typed || !!c.request?.ask || (!!c.question && !c.question.unsupported);
   const body = h('div', {}, h('p', { class: 'muted' }, 'Loading the full terminal screen…'));
   let loaded = false;
   const fill = () => {
@@ -2123,6 +2281,7 @@ function confirmBlock(c, kind, preview, text, back, images = [], optionOrGetter 
   return confirmStep({
     label: CONFIRM_LABEL[kind] || 'Send now',
     tone: kind === 'approve' ? 'go' : '',
+    card: c,
     intro: c.pendingPrompt
       ? `This answers the approval ${isMenu(c) ? 'menu' : 'request'} in ${HARNESS[c.harness]} session “${c.title}”${withImages(images)}. The agent will act on it.`
       : `This sends the message below to ${HARNESS[c.harness]} session “${c.title}”${withImages(images)}. The agent will act on it.`,
@@ -2155,12 +2314,20 @@ async function commandsFor(harness) {
 
 /** Typing "/" in the reply box lists that agent's own slash commands; tapping one inserts it. */
 function slashHelper(c, ta) {
-  const list = h('div', { class: 'slash-list', role: 'listbox', 'aria-label': `${HARNESS[c.harness]} commands`, hidden: true });
+  return slashList(ta, `${HARNESS[c.harness]} commands`, () => commandsFor(c.harness)).list;
+}
+
+/**
+ * The "/" list under a box: `label` names it for screen readers, `getCommands()` gives [{ name, description }].
+ * Typing "/" and letters narrows it; tapping one puts it in the box.
+ */
+function slashList(ta, label, getCommands) {
+  const list = h('div', { class: 'slash-list', role: 'listbox', 'aria-label': label, hidden: true });
   const update = async () => {
     const m = /^\/([\w:-]*)$/.exec(ta.value);
     if (!m) { list.hidden = true; return; }
     let cmds;
-    try { cmds = await commandsFor(c.harness); } catch (e) { list.replaceChildren(h('p', { class: 'note' }, e.message)); list.hidden = false; return; }
+    try { cmds = await getCommands(); } catch (e) { list.replaceChildren(h('p', { class: 'note' }, e.message)); list.hidden = false; return; }
     const q = `/${m[1]}`.toLowerCase();
     const hits = cmds.filter((x) => x.name.toLowerCase().startsWith(q)).slice(0, 8);
     list.replaceChildren(...hits.map((x) => h('button', { type: 'button', role: 'option', class: 'slash-item',
@@ -2169,7 +2336,7 @@ function slashHelper(c, ta) {
     list.hidden = !hits.length;
   };
   ta.addEventListener('input', update);
-  return list;
+  return { list, update };
 }
 
 /** The dictation button for a textarea (null when this browser can't dictate here), and whether it can. */
@@ -2311,15 +2478,307 @@ const CLAUDE_MODELS = ['sonnet', 'opus', 'haiku'];
 
 /** One folding section of Settings. */
 function settingsGroup(id, title, subtitle, ...content) {
-  state.settingsOpen ||= new Set(['agents']);
+  // Which sections are open is remembered on this device; the Agents list starts folded (it used to open by itself, late).
+  state.settingsOpen ||= (() => { try { return new Set(JSON.parse(localStorage.getItem('agenthub_settings_open') || '[]')); } catch { return new Set(); } })();
   const d = h('details', { class: 'set-group', open: state.settingsOpen.has(id) },
     h('summary', {}, h('span', { class: 'set-group-title' }, title), h('span', { class: 'set-group-sub' }, subtitle)),
     h('div', { class: 'set-group-body' }, ...content));
-  d.addEventListener('toggle', () => { if (d.open) state.settingsOpen.add(id); else state.settingsOpen.delete(id); });
+  d.addEventListener('toggle', () => {
+    if (d.open) state.settingsOpen.add(id); else state.settingsOpen.delete(id);
+    try { localStorage.setItem('agenthub_settings_open', JSON.stringify([...state.settingsOpen])); } catch { /* private mode: this visit only */ }
+  });
   return d;
 }
 
+// ---------- "you are needed" alerts (Settings → Notifications) ----------
+// While the page is open: a two-note chime when a chat newly needs you, and the count in the tab title and app badge.
+// With the page closed, the server tells you: a Mac notification, Web Push or ntfy (lib/notify.js). Words only: a count.
+const CHIME_KEY = 'agenthub_chime';
+const chimeOn = () => { try { return localStorage.getItem(CHIME_KEY) !== 'off'; } catch { return true; } };
+let audioCtx = null;
+// Browsers only let a page make sound after you have touched it once: the first touch wakes the speaker.
+document.addEventListener('pointerdown', () => { try { audioCtx ||= new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume?.(); } catch { /* no audio here */ } }, { once: true, capture: true });
+function chime(force = false) {
+  if (!force && !chimeOn()) return false;
+  try {
+    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.resume?.();
+    const t = audioCtx.currentTime;
+    for (const [freq, at] of [[880, 0], [1175, 0.17]]) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t + at);
+      gain.gain.exponentialRampToValueAtTime(0.25, t + at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.4);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t + at);
+      osc.stop(t + at + 0.45);
+    }
+    return audioCtx.state === 'running';
+  } catch { return false; }
+}
+const BASE_TITLE = document.title.replace(/^\(\d+\)\s*/, '');
+function noticeWaiting(cards) {
+  const ids = new Set(cards.filter((c) => (c.status === 'blocked' || c.status === 'review') && !c.closedAt).map((c) => c.id));
+  const first = !state.waitingIds; // the first look only learns what is already waiting
+  const fresh = [...ids].filter((id) => !state.waitingIds?.has(id));
+  state.waitingIds = ids;
+  document.title = ids.size ? `(${ids.size}) ${BASE_TITLE}` : BASE_TITLE;
+  try { if (ids.size) navigator.setAppBadge?.(ids.size); else navigator.clearAppBadge?.(); } catch { /* no badge here */ }
+  if (!first && fresh.length) chime();
+}
+
+async function pushState() {
+  const ok = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext;
+  if (!ok) return { ok: false, on: false };
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = await reg?.pushManager.getSubscription();
+  return { ok: true, on: !!sub && Notification.permission === 'granted', sub };
+}
+
+function notifySettings() {
+  const box = h('div', { class: 'devices' }, h('p', { class: 'muted' }, 'Loading…'));
+  const draw = async () => {
+    let d;
+    try { d = await api('/api/notify'); } catch { box.replaceChildren(h('p', { class: 'error' }, 'Could not load the alert settings.')); return; }
+    const push = await pushState().catch(() => ({ ok: false, on: false }));
+    const post2 = async (body) => { try { return await post('/api/notify', { ...body, confirm: true }); } catch (e) { toast(e.message); return null; } };
+
+    const sound = h('input', { type: 'checkbox', checked: chimeOn() });
+    sound.addEventListener('change', () => { try { localStorage.setItem(CHIME_KEY, sound.checked ? 'on' : 'off'); } catch { /* private mode */ } });
+    const hear = h('button', { type: 'button', onclick: () => toast(chime(true) ? 'That is the chime.' : 'No sound: touch the page once, check the volume and the silent switch.') }, 'Play the chime');
+
+    const pushBtn = h('button', { type: 'button', class: push.on ? '' : 'primary', disabled: !push.ok }, push.on ? 'Turn off alerts to this device' : 'Turn on alerts to this device');
+    pushBtn.addEventListener('click', async () => {
+      pushBtn.disabled = true;
+      try {
+        if (push.on) {
+          await post2({ action: 'unsubscribe', endpoint: push.sub.endpoint });
+          await push.sub.unsubscribe();
+          toast('Alerts to this device are off.');
+        } else {
+          const perm = await Notification.requestPermission();
+          if (perm !== 'granted') throw new Error('Notifications are blocked for this site: allow them in the browser settings, then try again.');
+          const reg = await navigator.serviceWorker.register('/sw.js');
+          await navigator.serviceWorker.ready;
+          const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBuf(d.publicKey) });
+          const j = sub.toJSON();
+          const ua = navigator.userAgent;
+          const name = `${/iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Device'} · ${/Edg\//.test(ua) ? 'Edge' : /Firefox/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : 'Safari'}`;
+          const r = await post2({ action: 'subscribe', endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, name });
+          if (!r) { await sub.unsubscribe(); throw new Error('The board did not accept this device.'); }
+          toast('Alerts to this device are on. Send a test to check.');
+        }
+      } catch (e) { toast(e.message); }
+      draw();
+    });
+
+    const macBox = h('input', { type: 'checkbox', checked: d.mac, disabled: !d.fromThisComputer || !d.macAvailable });
+    macBox.addEventListener('change', async () => { await post2({ action: 'mac', on: macBox.checked }); draw(); });
+
+    const url = h('input', { type: 'text', class: 'path-input', value: d.ntfy.url, placeholder: 'http://100.64.0.5:2586', 'aria-label': 'ntfy address', disabled: !d.fromThisComputer, autocapitalize: 'off', spellcheck: 'false' });
+    const topic = h('input', { type: 'text', class: 'path-input', value: d.ntfy.topic, placeholder: 'a-hard-to-guess-topic', 'aria-label': 'ntfy topic', disabled: !d.fromThisComputer, autocapitalize: 'off', spellcheck: 'false' });
+    const ntfyOn = h('input', { type: 'checkbox', checked: d.ntfy.enabled, disabled: !d.fromThisComputer });
+    const saveNtfy = h('button', { type: 'button', disabled: !d.fromThisComputer }, 'Save ntfy');
+    saveNtfy.addEventListener('click', async () => { if (await post2({ action: 'ntfy', enabled: ntfyOn.checked, url: url.value.trim(), topic: topic.value.trim() })) { toast('Saved.'); draw(); } });
+
+    const out = h('p', { class: 'note', role: 'status', 'aria-live': 'polite' });
+    const test = h('button', { type: 'button', class: 'primary' }, 'Send a test alert');
+    test.addEventListener('click', async () => {
+      test.disabled = true;
+      out.textContent = 'Sending…';
+      const r = await post2({ action: 'test' });
+      const lines = r ? Object.entries(r.results || {}).map(([k, v]) => `${k.replace(/^push:/, 'push to ')}: ${v}`) : [];
+      out.textContent = r ? (lines.length ? lines.join(' · ') : 'Nothing is switched on to send to. Turn on a channel above.') : '';
+      test.disabled = false;
+    });
+
+    box.replaceChildren(
+      h('p', { class: 'note' }, 'Every alert says only how many are waiting on you ("2 waiting on you"). Never a title, a path or anything an agent said.'),
+      h('h3', {}, 'On this device'),
+      h('label', { class: 'radio' }, sound, h('span', {}, 'Play a chime when something new needs you (while AgentHub is open here). The tab title and app badge also show the count.')), hear,
+      push.ok
+        ? h('p', { class: 'note' }, 'Alerts to this device work with AgentHub closed, with the device\'s own notification sound. They are delivered through your browser maker\'s push service (Apple, Google, Mozilla or Microsoft), which sees that an alert was sent, never what it says.')
+        : h('p', { class: 'note' }, 'Alerts to this device need AgentHub opened at its HTTPS address (Tailscale “…ts.net”) or localhost. On an iPhone or iPad, first add AgentHub to the Home Screen (Share → Add to Home Screen) and open it from there.'),
+      pushBtn,
+      h('h3', {}, 'On the computer AgentHub runs on'),
+      h('label', { class: 'radio' }, macBox, h('span', {}, d.macAvailable ? 'A Mac notification with a chime, even with no browser open' : 'Mac notifications are only available when AgentHub runs on a Mac')),
+      h('h3', {}, 'Your own ntfy server (optional)'),
+      h('p', { class: 'note' }, 'Sends the same words to a topic on an ntfy server you run, so the ntfy app on your phone makes the sound. Anyone who knows the topic can read the alerts: keep it secret.'),
+      h('label', { class: 'field' }, h('span', {}, 'Address'), url), h('label', { class: 'field' }, h('span', {}, 'Topic'), topic),
+      h('label', { class: 'radio' }, ntfyOn, h('span', {}, 'Send alerts to ntfy')), saveNtfy,
+      d.fromThisComputer ? null : h('p', { class: 'note' }, 'The Mac alert and ntfy are set on the computer AgentHub runs on.'),
+      h('h3', {}, `Devices getting alerts: ${d.devices.length}`),
+      ...d.devices.map((x) => h('p', { class: 'note' }, x.name)),
+      test, out);
+  };
+  draw();
+  return box;
+}
+
+// ---------- passkeys and strict sessions ----------
+function sessionSettings() {
+  const box = h('div', { class: 'devices' }, h('p', { class: 'muted' }, 'Loading…'));
+  const draw = async () => {
+    let d;
+    try { d = await api('/api/session'); } catch { box.replaceChildren(h('p', { class: 'error' }, 'Could not load the session settings.')); return; }
+    const canKey = !!window.PublicKeyCredential && window.isSecureContext;
+    const name = h('input', { type: 'text', class: 'path-input', maxlength: '40', value: 'This device', 'aria-label': 'Name for this passkey' });
+    const add = h('button', { type: 'button', class: 'primary', disabled: !canKey }, 'Set up Face ID / Touch ID here');
+    const pinBox = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'current-password', class: 'path-input', 'aria-label': 'Your PIN, to set up a passkey', placeholder: 'Your PIN' });
+    add.addEventListener('click', async () => {
+      add.disabled = true;
+      try {
+        const o = await post('/api/webauthn/register-options', { pin: pinBox.value });
+        pinBox.value = '';
+        const cred = await navigator.credentials.create({ publicKey: {
+          challenge: b64uToBuf(o.challenge), rp: { name: 'AgentHub', id: o.rpId }, user: { id: b64uToBuf(o.user), name: 'agenthub', displayName: 'AgentHub' },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }], attestation: 'none', timeout: 60000,
+          authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+          excludeCredentials: o.exclude.map((id) => ({ type: 'public-key', id: b64uToBuf(id) })) } });
+        await post('/api/webauthn/register', { clientDataJSON: bufToB64u(cred.response.clientDataJSON), attestationObject: bufToB64u(cred.response.attestationObject), name: name.value.trim() });
+        toast('Set up. Next time you can unlock with this device.');
+      } catch (e) {
+        toast(e.name === 'NotAllowedError' ? 'Not set up: it was cancelled.' : e.message);
+      }
+      draw();
+    });
+    const keys = d.passkeys.map((k) => h('div', { class: 'device' },
+      h('span', {}, `${k.name}${k.here ? '' : ' · set up at another address'}`),
+      h('span', { class: 'note' }, k.lastUsed ? `last used ${new Date(k.lastUsed).toLocaleDateString()}` : 'not used yet'),
+      h('button', { type: 'button', class: 'danger', onclick: () => openSheet('Remove a passkey', confirmStep({
+        intro: `This removes “${k.name}”. You can still unlock with the PIN.`, label: 'Remove', tone: 'danger', back: () => openSettings(),
+        act: async () => { await post('/api/session', { action: 'remove', id: k.id, confirm: true }); sheet.close(); toast('Removed.'); },
+      })) }, 'Remove…')));
+    const mode = h('select', { 'aria-label': 'How long a login lasts' },
+      h('option', { value: 'legacy', selected: d.mode === 'legacy' }, 'Standard: stay logged in on this device for a year'),
+      h('option', { value: 'strict', selected: d.mode === 'strict' }, 'Strict: locks itself; unlock with Face ID, Touch ID or the PIN'));
+    mode.disabled = d.mode === 'strict' && !d.fromThisComputer;
+    mode.addEventListener('change', () => {
+      const next = mode.value;
+      openSheet('Logins', confirmStep({
+        intro: next === 'strict'
+          ? 'Every device is signed out, this one included, and logs in again. From then on a login lives only in this program\'s memory (restarting AgentHub locks everything), the page keeps its key in memory only, and AgentHub locks after it sits idle or out of sight. Unlock with Face ID, Touch ID or the PIN.'
+          : 'Every device is signed out and logs in again, then stays logged in for a year, as before.',
+        label: 'Switch and sign in again',
+        back: () => openSettings(),
+        act: async () => {
+          const r = await post('/api/session', { action: 'mode', mode: next, confirm: true });
+          state.strict = r.session === 'strict';
+          state.token = r.token || '';
+          storeToken(state.token);
+          armIdle();
+          $('lockBtn').hidden = !state.strict;
+          sheet.close();
+          toast(next === 'strict' ? 'Strict sessions are on.' : 'Back to year-long logins.');
+        },
+      }));
+      mode.value = d.mode;
+    });
+    const idle = h('select', { 'aria-label': 'Lock after sitting idle', disabled: !d.fromThisComputer }, d.idleChoices.map((m) => h('option', { value: String(m), selected: m === d.idleMinutes }, m === 60 ? '1 hour' : `${m} minute${m > 1 ? 's' : ''}`)));
+    idle.addEventListener('change', async () => {
+      try { await post('/api/session', { action: 'idle', minutes: Number(idle.value), confirm: true }); state.idleMinutes = Number(idle.value); armIdle(); toast('Saved.'); } catch (e) { toast(e.message); }
+    });
+    box.replaceChildren(
+      h('p', { class: 'muted' }, 'Unlock with Face ID or Touch ID'),
+      canKey
+        ? h('p', { class: 'note' }, `Works at this address only (${d.rpId}). It needs the HTTPS address (Tailscale “…ts.net”) or localhost, not a plain number address.`)
+        : h('p', { class: 'note' }, 'This page can\'t use Face ID or Touch ID here: open AgentHub at its Tailscale HTTPS address (…ts.net) or at localhost.'),
+      ...keys,
+      d.passkeys.length ? null : h('p', { class: 'note' }, 'No passkey is set up yet.'),
+      h('label', { class: 'field' }, h('span', {}, 'Name'), name), h('label', { class: 'field' }, h('span', {}, 'PIN (asked again so a stolen login cannot add one)'), pinBox), add,
+      h('label', { class: 'field' }, h('span', {}, 'Logins'), mode),
+      d.mode === 'strict' && !d.fromThisComputer ? h('p', { class: 'note' }, 'Going back to year-long logins is done on the computer AgentHub runs on.') : null,
+      h('label', { class: 'field' }, h('span', {}, 'Lock after sitting idle'), idle),
+      d.fromThisComputer ? null : h('p', { class: 'note' }, 'The idle time is set on the computer AgentHub runs on.'),
+      d.mode === 'strict' ? h('button', { type: 'button', onclick: () => { sheet.close(); lockNow('AgentHub is locked.'); } }, 'Lock now') : null);
+  };
+  draw();
+  return box;
+}
+
+// ---------- trusted devices ----------
+const MODE_TEXT = {
+  off: 'Off: the PIN is enough on any device (how AgentHub has always worked).',
+  warn: 'Warn: a device AgentHub does not know can still log in with the PIN, and it is written to the log.',
+  enforce: 'On: a new device needs your yes on this computer after the PIN. Devices you approved stay approved when you change the PIN.',
+};
+
+/** Ask the board who is trusted and who is waiting; remembers whether this computer should watch for requests. */
+async function checkDevices() {
+  try {
+    const d = await api('/api/devices');
+    state.devicePoll = d.mode === 'enforce' && d.fromThisComputer;
+    return d;
+  } catch { return null; }
+}
+
+function deviceSettings() {
+  const box = h('div', { class: 'devices' }, h('p', { class: 'muted' }, 'Loading…'));
+  const draw = async () => {
+    const d = await checkDevices();
+    if (!d) { box.replaceChildren(h('p', { class: 'error' }, 'Could not load the devices.')); return; }
+    const here = d.fromThisComputer;
+    const mode = h('select', { 'aria-label': 'Device trust', disabled: !here }, ['off', 'warn', 'enforce'].map((m) => h('option', { value: m, selected: m === d.mode }, { off: 'Off', warn: 'Warn', enforce: 'On (approve new devices)' }[m])));
+    const note = h('p', { class: 'note' }, MODE_TEXT[d.mode]);
+    mode.addEventListener('change', () => {
+      const next = mode.value;
+      openSheet('Trusted devices', confirmStep({
+        intro: next === 'enforce'
+          ? 'Every other device is signed out. Next time each logs in with the PIN, it waits until you say yes here on this computer. This computer stays logged in. If you get locked out, run npm run devices-reset in Terminal on this computer.'
+          : next === 'warn' ? 'Devices AgentHub does not know can still log in, and each one is written to the log.' : 'Any device with the PIN can log in again.',
+        label: 'Save',
+        back: () => openSettings(),
+        act: async () => {
+          const r = await post('/api/devices', { action: 'mode', mode: next, device: deviceIdentity(), confirm: true });
+          if (r.token) { state.token = r.token; storeToken(r.token); }
+          sheet.close();
+          toast(`Device trust: ${next === 'enforce' ? 'on' : next}`);
+        },
+      }));
+      mode.value = d.mode;
+    });
+    const decide = async (action, extra) => {
+      try { await post('/api/devices', { action, ...extra, confirm: true }); } catch (e) { toast(e.message); }
+      draw();
+    };
+    const waiting = d.waiting.map((w) => h('div', { class: 'device waiting' },
+      h('p', {}, h('b', {}, 'A new device is asking to log in: '), `${w.name}${w.where ? ` (${w.where})` : ''}`),
+      h('p', { class: 'fingerprint' }, w.words),
+      h('p', { class: 'note' }, 'Approve only if this device shows the same words. If you are not logging in anywhere right now, reject it.'),
+      h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => decide('reject', { pairId: w.pairId }) }, 'Reject'), h('button', { type: 'button', class: 'primary', onclick: () => decide('approve', { pairId: w.pairId }) }, 'Approve'))));
+    const list = d.devices.map((x) => h('div', { class: 'device' },
+      h('span', {}, `${x.name}${x.id === d.thisDevice ? ' · this device' : ''}`),
+      h('span', { class: 'note' }, x.lastSeen ? `last used ${new Date(x.lastSeen).toLocaleDateString()}` : ''),
+      here ? h('button', { type: 'button', class: 'danger', onclick: () => openSheet('Revoke a device', confirmStep({
+        intro: `This signs ${x.name} out and makes it ask for your approval again.`, label: 'Revoke', tone: 'danger', back: () => openSettings(),
+        act: async () => { await post('/api/devices', { action: 'revoke', id: x.id, confirm: true }); sheet.close(); toast('Revoked.'); },
+      })) }, 'Revoke…') : null));
+    box.replaceChildren(
+      h('label', { class: 'field' }, h('span', {}, 'Device trust'), mode), note,
+      here ? null : h('p', { class: 'note' }, 'Approving and revoking devices is done on the computer AgentHub runs on.'),
+      ...waiting,
+      d.devices.length ? h('p', { class: 'muted' }, 'Trusted devices') : h('p', { class: 'muted' }, 'No devices are trusted yet. They are added when you approve one, or when this computer logs in with device trust on.'),
+      ...list);
+  };
+  draw();
+  return box;
+}
+
+// A new device waiting for a yes: tell the person at the computer, once per request, wherever they are in the app.
+const toldAbout = new Set();
+setInterval(async () => {
+  if (!state.devicePoll || document.hidden || $('login').open) return;
+  const d = await checkDevices();
+  const fresh = d?.waiting?.filter((w) => !toldAbout.has(w.pairId)) || [];
+  fresh.forEach((w) => toldAbout.add(w.pairId));
+  if (fresh.length) toast('A new device is asking to log in. Open Settings → Trusted devices.', 15000);
+}, 8000);
+
 /** A part of Settings that fills itself once the setup (and anything else it needs) has loaded. */
+
 function settingsPart(cls, promise, fill) {
   const box = h('div', { class: cls }, h('p', { class: 'muted' }, 'Loading…'));
   promise.then((data) => fill(box, data)).catch((e) => box.replaceChildren(h('p', { class: 'error' }, e.message)));
@@ -2333,12 +2792,14 @@ function settingsPart(cls, promise, fill) {
  */
 function agentsSettings(setupP) {
   const versionsP = api('/api/versions').catch(() => ({}));
-  return settingsPart('agent-settings', Promise.all([setupP, versionsP]), (box, [s, versions]) => {
+  // The rows draw as soon as the setup is here. Versions come from slow commands, so they fill reserved spots afterwards:
+  // nothing is inserted later and nothing below moves.
+  return settingsPart('agent-settings', setupP, (box, s) => {
     const local = s.fromThisComputer;
+    const lateSpots = [];
     const lanes = state.data?.lanes || {};
     const rows = s.agents.map((a) => {
       const lane = lanes[a.key];
-      const v = versions[a.key] || {};
       const on = h('input', { type: 'checkbox', checked: a.enabled, 'aria-label': `${a.label} on` });
       const hasModel = a.kind === 'claude' || a.kind === 'codex';
       const model = hasModel ? h('input', { type: 'text', class: 'model-input', value: a.model, disabled: !local, spellcheck: 'false', autocapitalize: 'off',
@@ -2352,21 +2813,19 @@ function agentsSettings(setupP) {
           ev.target.disabled = false;
           load();
         } }, 'Re-check');
-      const update = v.updateAvailable === true
-        ? h('p', { class: 'set-update' }, 'Update available. On the computer, run: ', h('code', {}, v.updateCommand),
-          h('button', { type: 'button', class: 'ghost copy', onclick: () => navigator.clipboard?.writeText(v.updateCommand).then(() => toast('Copied')).catch(() => toast('Copy not available here')) }, 'Copy'))
-        : null;
+      const versionSpot = h('span', { class: 'set-version' });
+      const extraSpot = h('div', { class: 'set-extra' });
+      lateSpots.push({ key: a.key, versionSpot, extraSpot });
       const row = h('div', { class: `set-agent${a.enabled ? '' : ' off'}` },
         h('div', { class: 'set-agent-head' },
           agentIcon(a.kind === 'claude' ? 'claude' : a.key),
           h('b', {}, a.label),
           lane ? [h('span', { class: `light ${health}`, 'aria-hidden': 'true' }), h('span', { class: 'muted', title: lane.why || '' }, HEALTH_WORD[health])]
             : h('span', { class: 'muted' }, a.enabled ? 'starts after saving' : 'off'),
-          h('span', { class: 'set-version' }, v.version ? `v${v.version}` : ''),
+          versionSpot,
           h('label', { class: 'set-switch', title: a.enabled ? 'Switch off' : 'Switch on' }, on, h('span', {}, 'On'))),
         a.enabled ? [
-          update,
-          v.note ? h('p', { class: 'note' }, v.note) : null,
+          extraSpot,
           h('div', { class: 'agent-set-right' },
             hasModel ? h('label', { class: 'model-field' }, h('span', {}, 'New chat model'), model) : null,
             h('button', { type: 'button', class: 'ghost', onclick: () => openAgentPaths(s, a) }, a.kind === 'claude' || a.kind === 'acp' ? 'Edit…' : a.kind === 'slack' ? 'Agents, token and channels…' : 'Paths…'),
@@ -2401,11 +2860,20 @@ function agentsSettings(setupP) {
       h('div', { class: 'row set-actions' },
         h('button', { type: 'button', class: 'ghost', onclick: () => openWelcome() }, 'Setup guide…'),
         h('button', { type: 'button', class: 'ghost', onclick: () => openDetect() }, 'Detect agents…'),
-        local ? h('button', { type: 'button', class: 'ghost', onclick: () => openClaudeAccount(s, null) }, 'Add a Claude account…') : null,
-        local ? h('button', { type: 'button', class: 'ghost', onclick: () => openAcpAgent(s, null) }, 'Add another agent…') : null),
+        local ? h('button', { type: 'button', class: 'ghost', onclick: () => openAddAgent(s) }, 'Add an agent…') : null),
       ...rows.map((r) => r.row),
       h('p', { class: 'note' }, `Switching an agent off takes it off the board on every device; its chats are not touched. The New chat model is used when the board starts a chat (empty: the agent's own default; /model still changes it inside a chat).${local ? '' : ' Models and paths can only be changed on the computer AgentHub runs on.'}`),
       save);
+    versionsP.then((versions) => {
+      for (const { key, versionSpot, extraSpot } of lateSpots) {
+        const v = versions[key] || {};
+        versionSpot.textContent = v.version ? `v${v.version}` : '';
+        extraSpot.replaceChildren(
+          ...(v.updateAvailable === true ? [h('p', { class: 'set-update' }, 'Update available. On the computer, run: ', h('code', {}, v.updateCommand),
+            h('button', { type: 'button', class: 'ghost copy', onclick: () => navigator.clipboard?.writeText(v.updateCommand).then(() => toast('Copied')).catch(() => toast('Copy not available here')) }, 'Copy'))] : []),
+          ...(v.note ? [h('p', { class: 'note' }, v.note)] : []));
+      }
+    });
   });
 }
 
@@ -2820,6 +3288,67 @@ function slackTokenBox(s, a) {
  * (`a`), or add a new one (`a` null). Computer only. The board starts the agent itself, runs it in the folder you pick
  * for each chat, and every request it makes for permission comes to you.
  */
+// ---------- Add an agent: pick the kind, point it at its program or address, test it, name it ----------
+// Detect stays as suggestions you can accept ("Suggestions…"); this is the way in when you know what you want. Agents
+// added here are marked as yours (`source: manual`), so Detect never edits or duplicates them.
+const ADD_KINDS = [
+  { id: 'hermes', label: 'Hermes', fields: [['dashboardUrl', 'Dashboard address', 'http://127.0.0.1:9119'], ['launcher', 'Launcher (optional)', '~/.hermes/…/bin/hermes']] },
+  { id: 'openclaw', label: 'OpenClaw', fields: [['bin', 'Command', '~/.openclaw/bin/openclaw'], ['port', 'Gateway port', '18789']] },
+  { id: 'claude', label: 'Claude Code', fields: [['label', 'Name', 'e.g. Claude Work'], ['command', 'Command', '~/.local/bin/claude'], ['configDir', 'Claude folder', '~/.claude-work']] },
+  { id: 'codex', label: 'Codex', fields: [['command', 'Command', 'codex']] },
+  { id: 'antigravity', label: 'Antigravity', fields: [['label', 'Name', 'Antigravity'], ['command', 'Command', 'agy'], ['args', 'Arguments', 'acp']], defaults: { label: 'Antigravity', command: 'agy', args: 'acp' } },
+  { id: 'custom', label: 'Other (ACP)', fields: [['label', 'Name', 'e.g. Cursor'], ['command', 'Command', 'e.g. agent'], ['args', 'Arguments', 'e.g. acp']] },
+];
+
+function openAddAgent(s, kindId = '') {
+  if (!s.fromThisComputer) { openSheet('Add an agent', computerOnlyNote(), h('button', { type: 'button', onclick: () => openSettings() }, 'Back')); return; }
+  const kind = ADD_KINDS.find((k) => k.id === kindId);
+  if (!kind) {
+    const taken = (id) => s.agents.find((a) => a.key === id);
+    openSheet('Add an agent',
+      h('p', { class: 'muted' }, 'What kind of agent? You then point it at its program, test the connection and name it. Detect can also suggest agents it finds.'),
+      h('div', { class: 'nc-agents', role: 'group', 'aria-label': 'Kind of agent' },
+        ADD_KINDS.map((k) => h('button', { type: 'button', class: 'agent-pill nc-agent', onclick: () => openAddAgent(s, k.id) },
+          k.id === 'custom' ? null : agentIcon(k.id === 'antigravity' ? 'acp' : k.id), h('span', { class: 'nc-name' }, k.label),
+          ['hermes', 'openclaw', 'codex'].includes(k.id) && taken(k.id) ? h('span', { class: 'muted' }, taken(k.id).enabled ? ' on' : ' off') : null))),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', onclick: () => openSettings() }, 'Back'),
+        h('button', { type: 'button', class: 'ghost', onclick: () => openDetect() }, 'Suggestions (Detect)…')));
+    return;
+  }
+  const have = s.agents.find((a) => a.key === kind.id);
+  const inputs = Object.fromEntries(kind.fields.map(([key, label, ph]) => [key, pathInput(kind.defaults?.[key] ?? have?.paths?.[key] ?? '', label, ph, true)]));
+  const value = (k) => inputs[k].value.trim();
+  const result = h('p', { class: 'note', role: 'status', 'aria-live': 'polite' }, '');
+  const probe = () => ({ type: kind.id === 'antigravity' || kind.id === 'custom' ? 'acp' : kind.id, command: value('command') || value('bin'), args: value('args'), url: value('dashboardUrl'), port: value('port') });
+  const test = h('button', { type: 'button', class: 'ghost' }, 'Test connection');
+  test.addEventListener('click', async () => {
+    test.disabled = true;
+    result.className = 'note';
+    result.textContent = 'Testing…';
+    try {
+      const r = await post('/api/agent-test', probe());
+      result.className = r.ok ? 'note good' : 'error';
+      result.textContent = r.message;
+    } catch (e) { result.className = 'error'; result.textContent = e.message; }
+    test.disabled = false;
+  });
+  const save = h('button', { type: 'button', class: 'primary' }, 'Add…');
+  save.addEventListener('click', () => {
+    const v = Object.fromEntries(kind.fields.map(([k]) => [k, value(k)]));
+    let changes;
+    if (kind.id === 'claude') changes = { agents: { addClaude: { label: v.label, command: v.command, configDir: v.configDir } } };
+    else if (kind.id === 'antigravity' || kind.id === 'custom') changes = { agents: { addAcp: { label: v.label, command: v.command, args: v.args } } };
+    else changes = { agents: { [kind.id]: { enabled: true, ...Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '')) } } };
+    saveSetupChanges(`Add ${v.label || kind.label}`, changes, `This ${['hermes', 'openclaw', 'codex'].includes(kind.id) ? `switches ${kind.label} on with these settings` : `adds ${v.label || kind.label}`}`);
+  });
+  openSheet(`Add an agent · ${kind.label}`,
+    have ? h('p', { class: 'note' }, `${kind.label} is already on the list (${have.enabled ? 'on' : 'off'}). Saving here switches it on and updates what you change.`) : null,
+    ...kind.fields.map(([k, label]) => h('label', { class: 'nc-field' }, h('span', {}, label), inputs[k])),
+    result,
+    h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => openAddAgent(s) }, 'Back'), test, save));
+}
+
 function openAcpAgent(s, a) {
   const local = s.fromThisComputer;
   const p = a?.paths || { command: '', args: '' };
@@ -2971,8 +3500,11 @@ async function openSettings() {
     settingsGroup('suggest', 'Suggestions and usage', 'Who writes suggested replies; usage rings', suggestSettings(setupP)),
     settingsGroup('projects', 'Projects', 'How chats group into projects', projectSettings(setupP)),
     settingsGroup('phone', 'Phone access', 'Where to open AgentHub; Tailscale; home Wi-Fi', phoneAccessSettings(setupP)),
-    settingsGroup('security', 'Security', 'Change the PIN',
-      h('form', { class: 'set-pin', onsubmit: (ev) => { ev.preventDefault(); changePin.click(); } }, cur, next, again, changePin)),
+    settingsGroup('security', 'Security', 'Change the PIN; unlock with Face ID or Touch ID; strict sessions',
+      h('form', { class: 'set-pin', onsubmit: (ev) => { ev.preventDefault(); changePin.click(); } }, cur, next, again, changePin),
+      sessionSettings()),
+    settingsGroup('notify', 'Notifications', 'Chime, push and Mac alerts when you are needed', notifySettings()),
+    settingsGroup('devices', 'Trusted devices', 'Approve new devices on this computer', deviceSettings()),
     settingsGroup('service', 'AgentHub', 'Restart the board', restartBoard),
     settingsGroup('agents', 'Agents', 'On or off, health, versions, New chat models, paths', agentsSettings(setupP)));
   $('sheetQuick').hidden = false;
@@ -2992,9 +3524,9 @@ function openNewChat(draft = {}) {
   const lanes = state.data?.lanes || {};
   const keys = Object.keys(HARNESS).filter((k) => !isHidden(k) && !lanes[k]?.threadsOnly && k !== 'slack');
   const wanted = (draft.agents || []).filter((k) => lanes[k]?.connected && !isHidden(k));
-  const first = keys.find((k) => lanes[k]?.connected);
-  if (!first) { toast('No agent is connected right now'); return; }
-  const chosen = new Set(wanted.length ? wanted : [first]);
+  if (!keys.some((k) => lanes[k]?.connected)) { toast('No agent is connected right now'); return; }
+  // Nothing is preselected: you pick the agent(s) yourself (the first one in board order used to be chosen for you).
+  const chosen = new Set(wanted);
   const picked = () => keys.filter((k) => chosen.has(k)); // in the board's agent order
   const folders = state.data.folders || [];
   const ta = h('textarea', { 'aria-label': 'First message', placeholder: 'What should the agent do? (type or dictate)' });
@@ -3007,21 +3539,42 @@ function openNewChat(draft = {}) {
     'aria-label': lanes[k]?.connected ? HARNESS[k] : `${HARNESS[k]}, not connected`,
     title: lanes[k]?.connected ? HARNESS[k] : `${HARNESS[k]}: ${lanes[k]?.reason || 'not connected'}`,
     onclick: () => {
-      if (chosen.has(k) && chosen.size === 1) { toast('Pick at least one agent'); return; }
       if (chosen.has(k)) chosen.delete(k); else chosen.add(k);
       sync();
+      slash.update(); // the list follows the agents you picked
     },
   }, agentIcon(k), h('span', { class: 'nc-name' }, nameBesideTag(k)), acctBadge(k)));
+  // "＋ New folder…": an empty folder inside the projects folder, made when you press Create (the server checks the name).
+  const NEW_FOLDER = '__new_folder__';
+  const folderName = h('input', { type: 'text', 'aria-label': 'New folder name', placeholder: 'New folder name', maxlength: '64', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const makeFolder = h('button', { type: 'button', class: 'ghost' }, 'Create folder');
+  const newFolderRow = h('div', { class: 'row', hidden: true }, folderName, makeFolder);
+  folderSel.addEventListener('change', () => { newFolderRow.hidden = folderSel.value !== NEW_FOLDER; if (!newFolderRow.hidden) folderName.focus(); });
+  makeFolder.addEventListener('click', async () => {
+    makeFolder.disabled = true;
+    try {
+      const made = await post('/api/project-folder', { name: folderName.value, confirm: true });
+      folders.push({ path: made.path, label: folderName.value });
+      draft.folder = made.path;
+      folderName.value = '';
+      newFolderRow.hidden = true;
+      sync();
+      folderSel.value = made.path;
+      toast('Folder made');
+    } catch (e) { toast(e.message); }
+    makeFolder.disabled = false;
+  });
   const chosenLine = h('p', { class: 'nc-chosen', 'aria-live': 'polite' });
   const folderNote = h('p', { class: 'note' });
   function sync() {
     for (const [i, b] of pills.entries()) b.setAttribute('aria-pressed', String(chosen.has(keys[i])));
     const agents = picked();
     const inFolder = agents.filter(runsInFolder);
-    chosenLine.textContent = agents.length > 1 ? `${agents.length} new chats: ${listNames(agents)}` : listNames(agents);
+    chosenLine.textContent = !agents.length ? 'Tap an agent to start a chat with it.'
+      : agents.length > 1 ? `${agents.length} new chats: ${listNames(agents)}` : listNames(agents);
     const keep = folderSel.value || draft.folder || '';
     // Claude Code / Codex / Muse Code: no default folder, you pick one ("Pick a folder…" is refused if left).
-    const opts = [inFolder.length ? ['', 'Pick a folder…'] : ['', 'No folder (general chat)'], ...folders.map((f) => [f.path, f.label])];
+    const opts = [inFolder.length ? ['', 'Pick a folder…'] : ['', 'No folder (general chat)'], ...folders.map((f) => [f.path, f.label]), [NEW_FOLDER, '＋ New folder…']];
     folderSel.replaceChildren(...opts.map(([v, label]) => h('option', { value: v }, label)));
     if (opts.some(([v]) => v === keep)) folderSel.value = keep;
     folderNote.textContent = inFolder.length
@@ -3036,7 +3589,9 @@ function openNewChat(draft = {}) {
     if (pics.busy()) { toast('Wait for the images to finish adding'); return; }
     const images = pics.images();
     const agents = picked();
-    const folder = folderSel.value;
+    if (!agents.length) { toast('Pick an agent first'); return; }
+    const folder = folderSel.value === NEW_FOLDER ? '' : folderSel.value;
+    if (folderSel.value === NEW_FOLDER) { toast('Create the folder first, or pick another'); return; }
     const inFolder = agents.filter(runsInFolder);
     if (!folder && inFolder.length) { toast(`Pick a folder for ${listNames(inFolder)}`); return; }
     const where = folder ? ` in ${folders.find((f) => f.path === folder)?.label || folder}` : '';
@@ -3052,10 +3607,12 @@ function openNewChat(draft = {}) {
       act: async () => {
         const started = [];
         const failed = [];
+        const printed = [];
         for (const agent of agents) {
           try {
-            await post('/api/new-chat', { agent, folder, message, confirm: true, ...(images.length ? { images: images.map((i) => i.id) } : {}) });
+            const r = await post('/api/new-chat', { agent, folder, message, confirm: true, ...(images.length ? { images: images.map((i) => i.id) } : {}) });
             started.push(agent);
+            if (r.output) printed.push([agent, r.output]); // a slash command that ran instead of a message (Hermes)
           } catch (e) {
             if (e.message === 'PIN required' && !started.length) throw e; // the PIN box is open: ask once, not per agent
             failed.push(many ? `${HARNESS[agent]}: ${e.message}` : e.message);
@@ -3066,49 +3623,79 @@ function openNewChat(draft = {}) {
         sheet.close();
         // Some started: never offer a retry here, it would start those again.
         toast(failed.length ? `Started in ${listNames(started)}. Not started: ${failed.join(' · ')}` : `Started in ${listNames(started)}`);
+        if (printed.length) {
+          openSheet('Command ran',
+            ...printed.map(([agent, text]) => h('div', { class: 'bubble' }, h('span', { class: 'who' }, HARNESS[agent]), text)),
+            h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', onclick: () => sheet.close() }, 'Done')));
+        }
         setTimeout(load, 1500);
       },
     }));
+  });
+  // Typing "/" lists the chosen agent's own commands and skills (with several chosen: the ones all of them have).
+  const slash = slashList(ta, 'Commands', async () => {
+    const agents = picked();
+    if (!agents.length) throw new Error('Pick an agent first to see its commands.');
+    const lists = await Promise.all(agents.map((k) => commandsFor(k)));
+    return lists.reduce((all, one) => all.filter((x) => one.some((y) => y.name === x.name)));
+  });
+  // New chat has no chat to read: the suggestion tidies and completes what you typed (names only go along, never paths).
+  const suggest = suggestControl(ta, {
+    label: 'Suggest a first message',
+    allowEmpty: false,
+    body: () => ({ purpose: 'newchat', agent: chosen.size === 1 ? HARNESS[[...chosen][0]] || '' : '', folder: folderSel.value && folderSel.value !== NEW_FOLDER ? folderSel.selectedOptions[0]?.textContent || '' : '' }),
   });
   openSheet('New chat',
     h('div', { class: 'nc-agents', role: 'group', 'aria-label': 'Agents: tap each one to start a chat with' }, pills),
     chosenLine,
     h('label', { class: 'nc-field' }, h('span', {}, 'Folder'), folderSel),
+    newFolderRow,
     folderNote,
     ta,
+    slash.list,
+    suggest,
     pics.list,
     canMic ? null : micNote(),
     h('div', { class: 'row compose-actions' }, pics.button, mic, next));
 }
 
-function openCompose(c, kind, prefill = '', startImages = []) {
-  const ta = h('textarea', { 'aria-label': kind === 'changes' ? 'What should change' : 'Reply', placeholder: kind === 'changes' ? 'What should change?' : `Type or dictate your reply… (type / for ${HARNESS[c.harness]} commands)` });
-  ta.value = prefill;
-  // Suggested reply on request: the box opens empty, and "Suggest a reply" asks for the reply you'd most
-  // likely send (one model call, only when pressed). It fills an empty box; if you already typed, your words go along
-  // and the suggestion is built on them, offered below with "Use it", so they are never overwritten. Nothing is sent
-  // without your review.
-  // Offered on every reply box of a chat you can reply to, whatever its status.
-  const hint = h('p', { class: 'note suggest-note' });
-  const useSuggestion = (text) => { ta.value = text; hint.textContent = 'Suggested reply: edit it or send as is.'; ta.focus(); };
-  const suggestBtn = kind === 'reply' && c.canReply
-    ? h('button', { type: 'button', class: 'suggest-btn accent-btn', title: 'Ask for the reply you would most likely send (uses a little of your AI usage)' }, icon('sparkle'), h('span', {}, 'Suggest a reply'))
-    : null;
-  suggestBtn?.addEventListener('click', async () => {
-    suggestBtn.disabled = true;
-    hint.textContent = 'Suggesting a reply…';
+/**
+ * A "Suggest…" button for a text box: asks for the text you would most likely write (one model call, only when
+ * pressed). An empty box is filled; if you already typed, your words go along, the suggestion is built on them and
+ * offered with "Use it", so nothing you wrote is overwritten. Nothing is ever sent by it.
+ * `body()` gives the request fields for /api/suggest (id, purpose, …); `draft` is added.
+ */
+function suggestControl(ta, { label, body, allowEmpty = true }) {
+  const hint = h('p', { class: 'note suggest-note', role: 'status', 'aria-live': 'polite' });
+  const useSuggestion = (text) => { ta.value = text; hint.textContent = 'Suggestion: edit it or send as is.'; ta.focus(); };
+  const btn = h('button', { type: 'button', class: 'suggest-btn accent-btn', title: 'Ask for the text you would most likely write (uses a little of your AI usage)' }, icon('sparkle'), h('span', {}, label));
+  btn.addEventListener('click', async () => {
+    const draft = ta.value.trim();
+    if (!draft && !allowEmpty) { hint.textContent = 'Type a rough first message first; the suggestion tidies and completes it.'; return; }
+    btn.disabled = true;
+    hint.textContent = 'Suggesting…';
     try {
-      const draft = ta.value.trim();
-      const { suggestion } = await post('/api/suggest', { id: c.id, ...(draft ? { draft } : {}) });
+      const { suggestion } = await post('/api/suggest', { ...body(), ...(draft ? { draft } : {}) });
       if (!suggestion) hint.textContent = 'No suggestion this time.';
       else if (!ta.value.trim()) useSuggestion(suggestion);
       else hint.replaceChildren(h('span', {}, `Suggestion: ${suggestion} `), h('button', { type: 'button', class: 'ghost', onclick: () => useSuggestion(suggestion) }, 'Use it'));
     } catch (e) {
       hint.textContent = `No suggestion this time: ${e.message}`; // say why, never fail silently
     } finally {
-      suggestBtn.disabled = false;
+      btn.disabled = false;
     }
   });
+  return h('div', { class: 'suggest-row' }, btn, hint);
+}
+
+function openCompose(c, kind, prefill = '', startImages = []) {
+  const ta = h('textarea', { 'aria-label': kind === 'changes' ? 'What should change' : 'Reply', placeholder: kind === 'changes' ? 'What should change?' : `Type or dictate your reply… (type / for ${HARNESS[c.harness]} commands)` });
+  ta.value = prefill;
+  // Suggested reply on request (see suggestControl), on every reply box of a chat you can reply to, whatever its
+  // status, and on the "what should change" box of Request changes.
+  const suggestRow = (kind === 'reply' || kind === 'changes') && c.canReply
+    ? suggestControl(ta, { label: kind === 'changes' ? 'Suggest what to change' : 'Suggest a reply', body: () => ({ id: c.id, ...(kind === 'changes' ? { purpose: 'changes' } : {}) }) })
+    : null;
   const { mic, canMic, stopMic } = micFor(ta);
   const pics = imagePicker(startImages);
   const err = h('p', { class: 'error', role: 'alert' });
@@ -3118,7 +3705,7 @@ function openCompose(c, kind, prefill = '', startImages = []) {
     kind === 'reply' && c.ask && c.status === 'blocked' ? h('p', { class: 'q-text' }, plain(c.ask)) : null,
     ta,
     pics.list,
-    suggestBtn ? h('div', { class: 'suggest-row' }, suggestBtn, hint) : hint,
+    suggestRow,
     kind === 'reply' ? slashHelper(c, ta) : null,
     canMic ? null : micNote(),
     err,
@@ -3136,7 +3723,7 @@ function openCompose(c, kind, prefill = '', startImages = []) {
           : `Deny this request:\n\n${c.pendingPrompt}\n\nthen send:\n\nRequest changes: ${text}`;
     const block = confirmBlock(c, kind, preview, text, () => openCompose(c, kind, text, images), images);
     compose.replaceWith(block);
-    if (isMenu(c)) block.after(fullScreen(c));
+    if (isMenu(c)) block.after(fullScreen(c, { typed: true }));
   });
   const said = c.lastReply ? h('div', { class: 'bubble quote' }, h('span', { class: 'who' }, `${HARNESS[c.harness]} said`), c.lastReply) : null;
   openSheet(`${kind === 'changes' ? 'Request changes' : 'Reply'} · ${c.title}`, said, compose);
@@ -3159,6 +3746,10 @@ async function start() {
   try {
     const hello = await (await fetch('/api/hello')).json();
     state.demo = !!hello.demo;
+    state.strict = hello.session === 'strict';
+    state.idleMinutes = hello.idleMinutes || 5;
+    if (state.strict) storeToken(''); // strict keeps the token in memory only: forget any old stored one
+    $('lockBtn').hidden = !state.strict || !state.token;
     if (state.demo && !new URLSearchParams(location.search).has('clean')) {
       $('logoRefresh').after(h('span', { class: 'demo-tag', title: 'Made-up agents and chats: try anything, nothing real is touched' }, 'Demo'));
     }

@@ -68,7 +68,7 @@ test('other Claude folders with chats are offered as new accounts, never ticked;
   const offers = detect(s, env).filter((i) => i.id.startsWith('claude:add:'));
   assert.deepEqual(offers.map((i) => i.id), ['claude:add:.claude-work']);
   assert.equal(offers[0].suggested, false);
-  assert.deepEqual(offers[0].change.agents.addClaude, [{ label: 'Claude work', command: '~/.local/bin/claude', configDir: '~/.claude-work' }]);
+  assert.deepEqual(offers[0].change.agents.addClaude, [{ label: 'Claude work', command: '~/.local/bin/claude', configDir: '~/.claude-work', source: 'detected' }]);
 });
 
 test('ticked findings merge into one change', () => {
@@ -114,7 +114,7 @@ test('Cursor and Goose are offered as Agent Client Protocol agents when found, n
   const found = detect(defaultSetup(), computer({ programs }));
   const cursor = found.find((i) => i.id === 'acp:cursor-agent');
   assert.equal(cursor.suggested, false);
-  assert.deepEqual(cursor.change, { agents: { addAcp: [{ label: 'Cursor', command: '~/.local/bin/cursor-agent', args: ['acp'] }] } });
+  assert.deepEqual(cursor.change, { agents: { addAcp: [{ label: 'Cursor', command: '~/.local/bin/cursor-agent', args: ['acp'], source: 'detected' }] } });
   assert.deepEqual(found.find((i) => i.id === 'acp:goose').change.agents.addAcp[0].args, ['acp']);
   // two ticked at once add up
   assert.equal(mergeChanges([cursor, found.find((i) => i.id === 'acp:goose')]).agents.addAcp.length, 2);
@@ -129,9 +129,19 @@ test('Gemini CLI is offered as an Agent Client Protocol agent with its own flag,
   const programs = [`${HOME}/.local/bin/claude`, '/opt/homebrew/bin/gemini'];
   const gemini = detect(defaultSetup(), computer({ programs })).find((i) => i.id === 'acp:gemini');
   assert.equal(gemini.suggested, false);
-  assert.deepEqual(gemini.change, { agents: { addAcp: [{ label: 'Gemini CLI', command: '/opt/homebrew/bin/gemini', args: ['--acp'] }] } });
+  assert.deepEqual(gemini.change, { agents: { addAcp: [{ label: 'Gemini CLI', command: '/opt/homebrew/bin/gemini', args: ['--acp'], source: 'detected' }] } });
   // already there under another name, by its command: not offered again
   const have = defaultSetup();
   have.agents.acp = [{ id: 'acp-gemini', label: 'Gemini', command: '/opt/homebrew/bin/gemini', args: ['--acp'], enabled: true }];
   assert.equal(detect(have, computer({ programs })).some((i) => i.id === 'acp:gemini'), false);
+});
+
+test('Antigravity is offered as an Agent Client Protocol agent (agy acp), never ticked, and not twice', () => {
+  const programs = [`${HOME}/.local/bin/claude`, `${HOME}/.local/bin/agy`];
+  const agy = detect(defaultSetup(), computer({ programs })).find((i) => i.id === 'acp:agy');
+  assert.equal(agy.suggested, false);
+  assert.deepEqual(agy.change, { agents: { addAcp: [{ label: 'Antigravity', command: '~/.local/bin/agy', args: ['acp'], source: 'detected' }] } });
+  const have = defaultSetup();
+  have.agents.acp = [{ id: 'acp-antigravity', label: 'Antigravity', command: '~/.local/bin/agy', args: ['acp'], enabled: true }];
+  assert.equal(detect(have, computer({ programs })).some((i) => i.id === 'acp:agy'), false);
 });

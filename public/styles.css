@@ -210,6 +210,7 @@ dialog::backdrop { background: var(--backdrop); }
 .sheet-head h2 { margin: 0; font-size: 1rem; }
 /* Quick settings in the Settings sheet's bar on phones (light / dark), right before Close. */
 .sheet-quick { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.sheet-quick[hidden] { display: none; } /* the rule above would otherwise show it in every sheet, reply boxes included */
 .sheet-quick .refresh-btn { width: 36px; height: 36px; min-height: 36px; }
 .sheet-body { padding: 14px; overflow-y: auto; max-height: calc(92vh - 70px); display: flex; flex-direction: column; gap: 12px; }
 .sheet-body textarea { width: 100%; min-height: 130px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); resize: vertical; }
@@ -457,6 +458,10 @@ a.button.primary { background: var(--brand-purple-strong); color: #fff; }
 .set-update { margin: 0; font-size: .82rem; color: var(--waiting); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .set-update .copy { min-height: 30px; padding: 2px 10px; }
 .set-pin { display: grid; gap: 8px; margin: 0; }
+.devices { display: grid; gap: 10px; }
+.device { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+.device.waiting { display: grid; border: 1px solid var(--blocked, var(--line)); border-radius: 10px; padding: 10px; }
+.fingerprint { font-size: 1.15rem; font-weight: 700; letter-spacing: .02em; margin: 0; overflow-wrap: anywhere; }
 
 /* ---------- Big cards: two per screen on phones, one row of three on desktop ---------- */
 /* Each card is sized from the screen. Its text fills the space above the buttons and shows the END of the message
