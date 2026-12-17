@@ -2,6 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { suggestPrompt, cleanSuggestion, suggestKey, suggestAgent } from '../lib/suggest.js';
+import { boot, browser } from './helpers/server.js';
+import { writeSetup } from '../lib/setup.js';
+import path from 'node:path';
 
 const card = {
   id: 'claude:abc', harness: 'claude', status: 'blocked', title: 'Fix the parser',
@@ -32,10 +35,60 @@ test('suggestKey changes when the agent says something new', () => {
   assert.equal(suggestKey(card), suggestKey({ ...card }));
 });
 
-test("suggestAgent: a Claude account's cards use that account; everything else the first Claude account", () => {
-  const ids = new Set(['personal', 'work']);
-  assert.equal(suggestAgent({ harness: 'work' }, ids, 'personal'), 'work');
-  for (const h of ['personal', 'hermes', 'openclaw', 'codex']) assert.equal(suggestAgent({ harness: h }, ids, 'personal'), 'personal');
+const accounts = () => ({
+  agents: { claude: [{ id: 'first', label: 'First' }, { id: 'other', label: 'Other' }] },
+  suggest: { agent: '' },
+});
+
+test('a disabled or missing Claude owner stops the suggestion even if another account works', () => {
+  const s = accounts();
+  const own = { harness: 'other', kind: 'claude' };
+  assert.equal(suggestAgent(own, s), 'other');
+  s.agents.claude[1].enabled = false;
+  assert.throws(() => suggestAgent(own, s), /Other.*off/i);
+  s.agents.claude.pop();
+  assert.throws(() => suggestAgent(own, s), /other.*unavailable/i);
+  s.suggest.agent = 'removed';
+  assert.throws(() => suggestAgent({ harness: 'first', kind: 'claude' }, s), /removed.*unavailable/i);
+});
+
+test('without a Claude owner the default is the first configured account, never the next enabled one', () => {
+  const s = accounts();
+  for (const c of [{ harness: 'codex', kind: 'codex' }, { harness: '', kind: '' }]) {
+    assert.equal(suggestAgent(c, s), 'first');
+    s.agents.claude[0].enabled = false;
+    assert.throws(() => suggestAgent(c, s), /First.*off/i);
+    s.agents.claude[0].enabled = true;
+  }
+});
+
+test('suggestion cache entries are separate for each drafting account and model', () => {
+  const key = (account, model) => suggestKey(card, 'draft', 'reply', account, model);
+  assert.notEqual(key('first', 'sonnet'), key('other', 'sonnet'));
+  assert.notEqual(key('first', 'sonnet'), key('first', 'haiku'));
+});
+
+test('New chat names the unavailable account before sending a draft, even before a restart', async (t) => {
+  const off = { enabled: false };
+  const setup = {
+    agents: { hermes: off, openclaw: off, codex: off, claude: [
+      { id: 'first', label: 'First', enabled: false, configDir: '~/.first', command: 'claude' },
+      { id: 'other', label: 'Other', enabled: false, configDir: '~/.other', command: 'claude' },
+    ] },
+    usage: { rings: false }, suggest: { agent: 'removed' },
+  };
+  const srv = await boot({ setup });
+  t.after(srv.stop);
+  const page = browser(srv.base);
+  await page.post('/api/login', { pin: '12345678' });
+  const draft = { purpose: 'newchat', draft: 'A draft', harness: 'other' };
+  const missing = await page.post('/api/suggest', draft);
+  assert.equal(missing.status, 409);
+  assert.match(missing.error, /removed.*unavailable/i);
+  writeSetup(path.join(srv.data, 'setup.json'), { ...setup, suggest: { agent: '' } });
+  const stopped = await page.post('/api/suggest', draft);
+  assert.equal(stopped.status, 409);
+  assert.match(stopped.error, /Other.*off/i);
 });
 
 test('what you had typed goes into the prompt, and the reply is built on it', () => {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDemoLane, demoUsage } from '../lib/demo.js';
 
-const KEYS = ['claude', 'claude-work', 'acp-gemini', 'codex', 'hermes', 'openclaw'];
+const KEYS = ['claude', 'claude-work', 'acp-gemini', 'acp-antigravity', 'acp-opencode', 'acp-deepseek', 'codex', 'hermes', 'openclaw'];
 const all = async () => (await Promise.all(KEYS.map((k) => createDemoLane(k, k).collect()))).flatMap((r) => r.cards);
 
 test('the demo shows an approval, a question with options, running, idle and done chats', async () => {
@@ -12,6 +12,22 @@ test('the demo shows an approval, a question with options, running, idle and don
   assert.ok(cards.some((c) => c.question && c.question.options.length === 2));
   for (const s of ['working', 'idle', 'done', 'waiting']) assert.ok(cards.some((c) => c.status === s), s);
   assert.ok(cards.every((c) => c.id && c.title && c.cwd && c.harness));
+});
+
+test('demo cards distinguish read-only app and Slack examples from interactive terminal sessions', async () => {
+  const cards = await all();
+  assert.ok(cards.some((c) => c.harness === 'claude' && c.inApp && !c.canReply));
+  assert.ok(cards.some((c) => c.harness === 'claude' && c.entrypoint === 'cli' && c.canReply));
+  assert.ok(cards.some((c) => c.harness === 'hermes' && c.source === 'slack' && !c.canReply));
+  assert.ok(cards.some((c) => c.harness === 'codex' && c.inApp && !c.canReply));
+});
+
+test('the sample approval and one Codex chat demonstrate a controller without labelling every example', async () => {
+  const cards = await all();
+  assert.equal(cards.find((c) => c.needsApproval).controller?.agent, 'hermes');
+  assert.ok(cards.some((c) => c.harness === 'codex' && c.controller?.agent === 'hermes'));
+  assert.ok(cards.some((c) => c.harness === 'codex' && !c.inApp && !c.controller));
+  assert.ok(cards.every((c) => !c.inApp || !c.controller));
 });
 
 test('answering a demo card sets its agent working', async () => {

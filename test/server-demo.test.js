@@ -17,7 +17,7 @@ test('answers only when addressed as this computer', async () => {
 });
 
 test('routes that touch the real computer are refused, even from its own page', async () => {
-  for (const p of ['/api/install-service', '/api/setup', '/api/slack-token', '/api/detect', '/api/pin', '/api/first-pin', '/api/restart-board', '/api/lane', '/api/upload', '/api/preview']) {
+  for (const p of ['/api/install-service', '/api/setup', '/api/agent-test', '/api/slack-token', '/api/detect', '/api/pin', '/api/first-pin', '/api/restart-board', '/api/lane', '/api/upload', '/api/preview']) {
     const r = await demo.request('POST', p, { body: { confirm: true } });
     assert.equal(r.status, 403, p);
     assert.match(r.json.error, /Not in the demo/, p);
@@ -30,10 +30,31 @@ test('an action from another site, or with no origin, is refused', async () => {
   assert.equal((await demo.request('POST', '/api/refresh', { body: {}, headers: { origin: null } })).status, 403);
 });
 
-test('the demo board has an Agent Client Protocol agent (Gemini CLI) beside the built-in ones', async () => {
+test('demo agents have sample lights and cannot restart a real gateway', async () => {
   const b = await board();
-  assert.deepEqual([b.lanes['acp-gemini'].name, b.lanes['acp-gemini'].kind], ['Gemini CLI', 'acp']);
-  assert.ok(b.cards.some((c) => c.harness === 'acp-gemini'));
+  assert.ok(b.lanes.hermes);
+  for (const lane of Object.values(b.lanes)) {
+    assert.equal(lane.health, 'demo');
+    assert.match(lane.why, /sample/i);
+    assert.equal(lane.canRestart, false);
+  }
+});
+
+test('the demo distinguishes ACP agents without probing local installations', async () => {
+  const b = await board();
+  for (const [id, name, command] of [['acp-gemini', 'Gemini CLI', 'gemini'], ['acp-antigravity', 'Antigravity', 'agy'],
+    ['acp-opencode', 'OpenCode', 'opencode'], ['acp-deepseek', 'DeepSeek Harness', 'dsh']]) {
+    const lane = b.lanes[id];
+    assert.deepEqual([lane.name, lane.kind, lane.command], [name, 'acp', command]);
+    assert.ok(b.cards.some((c) => c.harness === id));
+  }
+  const setup = (await demo.request('GET', '/api/setup')).json;
+  assert.deepEqual(setup.acpPresets.map((a) => a.command), ['agy', 'opencode', 'dsh']);
+  const muse = setup.agents.find((a) => a.key === 'muse');
+  assert.equal(muse.enabled, false);
+  assert.equal(muse.commandFound, undefined);
+  assert.equal(muse.suggestedCommand, undefined);
+  assert.equal(muse.installUrl, 'https://dev.meta.ai/docs/muse-code');
 });
 
 test('approve: every guard answers before anything reaches the agent', async () => {

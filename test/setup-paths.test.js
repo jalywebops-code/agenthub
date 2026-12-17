@@ -72,6 +72,8 @@ test('editing and removing accounts', () => {
   assert.equal(renamed.agents.claude[0].id, 'claude'); // the id never changes
   const removed = applyChanges(two, { agents: { removeClaude: ['claude-work'] } }, { local: true, checks }).setup;
   assert.deepEqual(removed.agents.claude.map((a) => a.id), ['claude']);
-  assert.equal(removed.suggest.agent, ''); // suggestions fall back to the chat's own account
+  assert.equal(removed.suggest.agent, 'claude-work'); // do not silently switch to another account
+  const added = applyChanges(removed, { agents: { addClaude: { label: 'Work', command: '~/bin/claude-work', configDir: '~/.claude-other' } } }, { local: true, checks }).setup;
+  assert.notEqual(added.agents.claude[1].id, removed.suggest.agent, 'a replacement must be selected explicitly');
   assert.match(applyChanges(removed, { agents: { removeClaude: ['claude'] } }, { local: true, checks }).error, /at least one/);
 });

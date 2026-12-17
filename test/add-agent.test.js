@@ -1,17 +1,58 @@
 // Add an agent: what the setup records about who added it, that Detect leaves your own entries alone, and the connection test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyChanges, defaultSetup } from '../lib/setup.js';
 import { detect } from '../lib/detect.js';
 import { testAgent } from '../lib/agent_test.js';
+import { boot, browser } from './helpers/server.js';
 
 const HOME = '/Users/you';
 const checks = { home: HOME, isExecutable: () => true, isDir: () => true, findOnPath: () => true, addresses: () => [] };
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 const computer = (programs) => ({ home: HOME, isExecutable: (x) => programs.includes(x), isDir: () => false, readJson: () => null, listDir: () => [], pathDirs: [`${HOME}/.local/bin`] });
+
+test('only the computer gets ACP presets and can check them, with the exact installed commands', async (t) => {
+  const off = { enabled: false };
+  const programs = [
+    ['OpenCode', '.opencode/bin/opencode', ['acp']],
+    ['DeepSeek Harness', '.local/bin/dsh', ['--profile', 'acp']],
+  ];
+  const server = await boot({
+    setup: { agents: { hermes: off, openclaw: off, codex: off, claude: [{ ...defaultSetup().agents.claude[0], ...off }] }, usage: { rings: false } },
+    prepareHome({ home, root }) {
+      for (const [, file, args] of programs) {
+        const bin = path.join(home, file);
+        fs.mkdirSync(path.dirname(bin), { recursive: true });
+        fs.writeFileSync(bin, `#!/bin/sh
+[ "$#" = "${args.length}" ] && [ "$*" = "${args.join(' ')}" ] || exit 1
+exec "${process.execPath}" "${path.join(root, 'test/helpers/fake-acp.js')}"
+`, { mode: 0o700 });
+      }
+    },
+  });
+  t.after(server.stop);
+  const local = browser(server.base);
+  const phone = browser(server.base, { phone: true });
+  for (const device of [local, phone]) await device.post('/api/login', { pin: '12345678' });
+  assert.equal((await phone.get('/api/setup')).acpPresets, undefined);
+  const { acpPresets, agents } = await local.get('/api/setup');
+  assert.ok(!agents.some((a) => a.kind === 'acp'));
+  for (const [label, file, args] of programs) {
+    const preset = acpPresets.find((a) => a.label === label);
+    assert.equal(preset.command, '~/' + file);
+    assert.deepEqual(preset.args, args);
+    const check = { type: 'acp', command: preset.command, args: preset.args.join(' ') };
+    assert.equal((await phone.post('/api/agent-test', check)).status, 403);
+    const result = await local.post('/api/agent-test', check);
+    assert.equal(result.ok, true, result.message);
+    assert.match(result.message, /fake-acp/);
+  }
+  assert.ok(!(await local.get('/api/setup')).agents.some((a) => a.kind === 'acp'));
+});
 
 test('an agent added by hand is marked manual; one from a Detect suggestion is marked detected', () => {
   const byHand = applyChanges(defaultSetup(), { agents: { addAcp: { label: 'Mine', command: '/bin/mine', args: 'acp' } } }, { local: true, checks });
@@ -40,6 +81,19 @@ test('Detect leaves a manual Claude account alone even when its command is missi
   assert.equal(items.some((i) => i.id === 'claude:claude-work:command'), false);
   delete s.agents.claude[0].source;
   assert.equal(detect(s, computer([`${HOME}/.local/bin/claude`])).some((i) => i.id === 'claude:claude-work:command'), true);
+});
+
+test('Muse checks the CLI only and identifies the executable the service should use', async () => {
+  const desktop = '/not-installed/Muse.app/Contents/MacOS/Muse';
+  const env = { ...computer([desktop, process.execPath]), pathDirs: [path.dirname(process.execPath)] };
+  const check = (command) => testAgent({ type: 'muse', command }, { env });
+  const app = await check(desktop);
+  assert.equal(app.ok, false);
+  assert.match(app.message, /desktop app/);
+  assert.match((await check('missing')).message, /Muse Code/);
+  const ok = await check(path.basename(process.execPath));
+  assert.equal(ok.ok, true, ok.message);
+  assert.equal(ok.command, process.execPath);
 });
 
 test('Test connection: a version check for plain agents, the protocol hello for ACP, plain words when it fails', async () => {

@@ -60,6 +60,12 @@ code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-
 h1 { font-size: 1.15rem; margin: 0; letter-spacing: .01em; }
 .wordmark { display: flex; align-items: center; gap: 8px; }
 /* The logo: the clay mark and the clay wordmark, as images (public/brand). */
+.wordmark .logo-mark { display: grid; flex: none; position: relative; pointer-events: none; }
+.wordmark .logo-mark canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.wordmark .logo-playing { -webkit-touch-callout: none; user-select: none; }
+.wordmark .logo-playing .mark-logo { visibility: hidden; }
+/* Only the mark moves. Leave the button's hit area and the lettering in place during the squeeze. */
+.wordmark button.wordmark-btn.logo-playing:active { transform: none; filter: none; }
 .wordmark .mark-logo { width: 28px; height: 28px; flex: none; }
 .wordmark .wordmark-img { width: auto; height: 22px; flex: none; }
 /* The logo is the refresh button (an installed app has no browser reload button): plain to look at, a quarter turn of
@@ -86,18 +92,12 @@ h1 { font-size: 1.15rem; margin: 0; letter-spacing: .01em; }
 .light { width: 8px; height: 8px; border-radius: 50%; background: var(--working); flex: none; }
 .agent-pill.off .light, .light.off { background: var(--danger); }
 .agent-pill.off { border-color: var(--off-line); }
-/* Phones: icon + status light only, so every agent fits on one row. The name stays in the pill's label for screen readers. */
+/* Phones keep the name in the button's accessible label. Only the active filter needs a menu arrow. */
 @media (max-width: 600px) {
   .pill-name { display: none; }
   .agent-pill:not([aria-pressed="true"]) .pill-more { display: none; }
   .pill-more { margin: 0 -3px 0 -4px; padding: 4px 1px; }
-  .agent-pill:not(:first-child) { padding: 4px 10px 4px 8px; }
-  .pill-icon { width: 24px; height: 24px; }
-}
-/* Narrow phones (up to 420px, e.g. a 384px Galaxy): tighter buttons so every agent fits without scrolling. */
-@media (max-width: 420px) {
-  .agents { gap: 7px; }
-  .agent-pill:not(:first-child) { padding: 4px 6px; gap: 5px; }
+  .pill-icon { width: clamp(20px, 6.5vw, 24px); height: auto; }
 }
 .updated { font-size: .75rem; color: var(--muted); }
 /* Only the thin bar above (.topbar: logo, New chat, settings) stays on screen; this block scrolls with the page. */
@@ -158,7 +158,7 @@ main { padding: 12px 14px 40px; outline: none; }
 .card.working { border-left-color: var(--working); }
 .card.done { border-left-color: var(--done); }
 
-/* One header row: agent mark, chat name + folder, status pill on the right. */
+/* The title and status have their own row above the session and folder. */
 .card-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .agent-icon { width: 22px; height: 22px; border-radius: 6px; flex: none; margin-top: 1px; object-fit: cover; }
 .head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -201,20 +201,21 @@ button.more { margin-top: 8px; min-height: 40px; font-weight: 500; color: var(--
 
 /* ---------- dialogs ---------- */
 dialog {
-  width: min(680px, 100vw); max-width: 100vw; max-height: 92vh; margin: auto auto 0; padding: 0; border: 1px solid var(--line); overflow: hidden;
+  width: min(680px, 100%); max-width: 100%; max-height: 92vh; margin: auto auto 0; padding: 0; border: 1px solid var(--line); overflow: hidden;
   border-radius: 16px 16px 0 0; background: var(--surface); color: var(--text);
 }
 @media (min-width: 760px) { dialog { margin: auto; border-radius: 16px; } }
 dialog::backdrop { background: var(--backdrop); }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); }
-.sheet-head h2 { margin: 0; font-size: 1rem; }
-/* Quick settings in the Settings sheet's bar on phones (light / dark), right before Close. */
-.sheet-quick { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.sheet-quick[hidden] { display: none; } /* the rule above would otherwise show it in every sheet, reply boxes included */
+.sheet-head h2 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+/* Menu shortcuts stay together, even when an agent's name has to wrap. */
+.sheet-quick { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+.sheet-quick[hidden], .sheet-quick button[hidden] { display: none; }
 .sheet-quick .refresh-btn { width: 36px; height: 36px; min-height: 36px; }
 .sheet-body { padding: 14px; overflow-y: auto; max-height: calc(92vh - 70px); display: flex; flex-direction: column; gap: 12px; }
 .sheet-body textarea { width: 100%; min-height: 130px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); resize: vertical; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.row[hidden] { display: none; }
 .row > button { flex: 1; }
 .bubble { padding: 10px 12px; border-radius: 10px; background: var(--surface-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; }
 .bubble.you { background: var(--warn-bg); }
@@ -258,6 +259,9 @@ dialog::backdrop { background: var(--backdrop); }
 .menu-list button { text-align: left; }
 button.danger { border-color: var(--danger-line); color: var(--danger-text); }
 .lane-line { display: flex; align-items: center; gap: 8px; margin: 0; }
+.lane-reading { display: inline-flex; align-items: center; gap: 7px; }
+.lane-reading.explain { align-items: baseline; line-height: 1.45; }
+.lane-reading .light { align-self: center; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
 .field[hidden] { display: none; }
 select { min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
@@ -296,6 +300,8 @@ a.button.primary { background: var(--brand-purple-strong); color: #fff; }
 .mark-slack { background: #611f69; }
 /* An agent added in Settings (Agent Client Protocol): white on #3f6fa3 is 5.3:1. */
 .mark-acp { background: #3f6fa3; }
+.mark-opencode { background: #252526; box-shadow: inset 0 0 0 1px #707078; }
+.mark-deepseek { background: #315ace; }
 
 /* Close / reopen button at the end of each card's header row (44px tap target, small glyph). */
 .x { flex: none; width: 36px; min-height: 36px; padding: 0; margin: -6px -6px 0 -2px; border: 0; background: transparent; color: var(--muted); font-size: 1.25rem; font-weight: 400; line-height: 1; }
@@ -430,12 +436,9 @@ a.button.primary { background: var(--brand-purple-strong); color: #fff; }
 .chips button { min-height: 28px; padding: 3px 9px; font-size: .78rem; }
 @media (max-width: 600px) { .chips { gap: 3px; } .chips button { padding: 3px 4px; font-size: .68rem; } }
 @media (max-width: 340px) { .chips { gap: 3px; } .chips button { padding: 3px 4px; font-size: .66rem; } }
-/* No separate folder row: the title gets the middle (up to two lines); status and folder stack on the right. */
-.card-head { align-items: flex-start; }
+/* The title gets the middle, up to two lines. */
 .head-text .title { -webkit-line-clamp: unset; display: block; }
 .title-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.head-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 42%; min-width: 0; }
-.head-right .where { font-size: .7rem; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill { font-size: .66rem; padding: 1px 6px; }
 .actions { gap: 5px; }
 .actions button { min-height: 32px; padding: 3px 2px; font-size: .74rem; }
@@ -452,7 +455,7 @@ a.button.primary { background: var(--brand-purple-strong); color: #fff; }
 .set-toggle { display: flex; align-items: center; gap: 10px; font-size: .88rem; }
 .set-toggle input { width: 20px; height: 20px; flex: none; }
 .set-agents { display: grid; gap: 10px; }
-.set-agent { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.set-agent { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
 .set-agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .set-version { margin-left: auto; font: .8rem ui-monospace, Menlo, monospace; color: var(--muted); }
 .set-update { margin: 0; font-size: .82rem; color: var(--waiting); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -555,6 +558,8 @@ html[data-grid="4"] main { max-width: 1500px; }
 :root { --good: #4cc38a; --restarting: #f0883e; }
 .light.ok { background: var(--good); }
 .light.idle { background: var(--idle); }
+.light.demo, .light.unknown { background: transparent; border: 1.5px solid var(--muted); }
+.light.partial { background: var(--waiting); }
 .light.restarting { background: var(--restarting); }
 .light.down { background: var(--danger); }
 
@@ -624,8 +629,15 @@ html[data-grid="4"] main { max-width: 1500px; }
    search. The chips stay on computers; on phones the dropdowns press the same chips (app.js). */
 .filter-select { display: none; }
 @media (max-width: 600px) {
-  .agents { overflow: visible; margin: 12px 0 0; padding: 5px 0; gap: 8px; }
-  .agent-pill, .agent-pill:first-child, .agent-pill:not(:first-child) { flex: 1 1 0; min-width: 0; justify-content: center; padding: 4px 4px; }
+  .agents {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(30px, 1fr)); gap: 32px min(2.5vw, 8px);
+    overflow: visible; margin: 12px 0 0; padding: 10px 0 16px;
+  }
+  .agent-pill, .agent-pill:first-child { min-width: 0; justify-content: center; padding: 4px 0; gap: 5px; }
+  /* Keep a full set of agents in two balanced rows with room around each icon. */
+  @media (max-width: 539px) {
+    .agents:has(> :nth-child(9)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  }
   #statusChips, #ageChips { display: none; }
   .age-row { margin-top: 12px; gap: 6px; }
   .filter-select { display: flex; flex: none; }
@@ -636,12 +648,11 @@ html[data-grid="4"] main { max-width: 1500px; }
    two separates the brand from the actions. Computers (1100px+) place them in the two-row header above. */
 .top-row .refresh-btn { order: 1; margin-left: auto; }
 .top-row .theme-btn + .refresh-btn { margin-left: 0; }
-/* Phones: the bar is tight, so light/dark lives in the Settings sheet's bar instead (.sheet-quick). */
+/* Phones use the menu shortcut to save room in the header. */
 @media (max-width: 759px) {
   .top-row .theme-btn { display: none; }
   .top-row .theme-btn + .refresh-btn { margin-left: auto; }
 }
-@media (min-width: 760px) { .sheet-quick { display: none; } }
 .top-row .new-chat { order: 1; margin-left: 0; }
 .top-row .gear { order: 2; margin-left: 0; }
 
@@ -653,6 +664,31 @@ html[data-grid="4"] main { max-width: 1500px; }
   .agent-pill, .agent-pill:first-child { justify-content: center; }
 }
 .pill-icon, .agent-icon { object-fit: cover; aspect-ratio: 1; }
+/* A launcher rides on the existing mark. It takes no layout space inside a usage ring. */
+.agent-stack { position: relative; display: inline-flex; flex: none; }
+.controller-icon {
+  position: absolute; width: 14px; height: 14px; right: -4px; bottom: -3px;
+  border-radius: 50%; object-fit: cover; background: var(--surface);
+  box-shadow: 0 0 0 1.5px var(--surface), 0 1px 4px var(--shadow); pointer-events: none;
+}
+.controller-icon.mark { font-size: 10px; line-height: 1; }
+.agent-pill .controller-icon { left: -4px; right: auto; }
+.lane-line[hidden] { display: none; }
+.agent-pill[data-running] { position: relative; }
+.run-dots {
+  display: flex; align-items: center; gap: 3px; position: absolute; z-index: 2; pointer-events: none;
+  left: 50%; bottom: -1px; transform: translate(-50%, 50%); color: var(--working);
+}
+.run-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 1.5px var(--surface), 0 0 5px color-mix(in srgb, currentColor 60%, transparent); }
+.run-number { font-size: 11px; line-height: 13px; font-weight: 800; border-radius: 8px;
+  padding: 0 4px; background: var(--surface); box-shadow: 0 0 0 1px currentColor; }
+@media (max-width: 600px) {
+  .run-dots:has(.run-dot:nth-child(3)) .run-dot:not(:nth-child(2)) { transform: translateY(-2px); }
+  .run-dots:has(.run-number) { bottom: 0; }
+  .run-number { line-height: 12px; }
+  .agent-pill:has(.run-number) .controller-icon { bottom: 0; }
+}
 
 /* The cards-per-screen switch drawn as little grids, like a view switch in a Mac app. */
 .grid-chips button { display: inline-grid; place-items: center; min-width: 34px; padding: 3px 8px; }
@@ -739,16 +775,41 @@ html[data-grid="4"] main { max-width: 1500px; }
 .set-group-body h4 { margin: 6px 0 0; font-size: .82rem; color: var(--muted); font-weight: 600; }
 .set-actions { flex-wrap: wrap; gap: 8px; }
 .set-agent.off { opacity: .6; }
+.muse-setup { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.muse-setup .note { flex: 1 1 16rem; line-height: 1.45; }
+.muse-setup button { min-height: 44px; }
+.add-agent-kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 8px; }
+.add-agent-kinds button { display: flex; align-items: center; gap: 8px; font-size: .9rem; }
+.add-agent-kinds .muted { margin-left: auto; font-weight: 400; }
 .set-switch { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; color: var(--muted); }
-/* One line per agent: the status word shortens before the On switch would wrap. */
+/* Keep the switch beside the name. On phones, give the status and version their own line. */
 .set-agent .set-agent-head { flex-wrap: nowrap; }
 .set-agent-head .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .set-agent-head .set-switch { flex: none; }
 .set-agent-head > b { flex: none; white-space: nowrap; }
+@media (max-width: 480px) {
+  .set-agent .set-agent-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+  .set-agent-head > b { white-space: normal; overflow-wrap: anywhere; }
+  .set-agent-head .muted { grid-area: 2 / 2; }
+  .set-agent-head .set-version { grid-area: 2 / 3; }
+  .set-agent-head .set-switch { grid-area: 1 / 3; justify-self: end; }
+  .agent-settings .model-field { flex-wrap: wrap; max-width: 100%; }
+}
 @media (prefers-reduced-motion: reduce) { .set-group > summary::after { transition: none; } }
 
+/* Optional features: keep the switches and their Save button separate from wake-token actions. */
+.feature-settings, .feature-block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.feature-block { gap: 10px; }
+.feature-block + .feature-block { border-top: 1px solid var(--line); padding-top: 16px; }
+.feature-block .set-toggle { align-items: flex-start; min-height: 44px; font-size: inherit; }
+.feature-block .set-toggle input { margin: 2px 0 0; }
+.feature-block .set-toggle:has(input:enabled) { cursor: pointer; }
+.feature-block strong { display: block; }
+.feature-block .note { display: block; margin-top: 2px; }
+.feature-block .row > button { flex-basis: 13rem; }
+
 /* Settings → Agent settings (app.js agentSettingsForm). */
-.agent-settings { display: grid; gap: 8px; }
+.agent-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .agent-settings h4 { margin: 8px 0 0; font-size: .82rem; color: var(--muted); font-weight: 600; }
 .agent-set-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .model-field { display: flex; align-items: center; gap: 8px; font-size: .8rem; color: var(--muted); }
@@ -887,7 +948,11 @@ html, body { overflow-x: clip; }
 @media (max-width: 600px) {
   .top-row { gap: 6px; }
   .top-row .refresh-btn, .top-row .gear { width: 36px; height: 36px; min-height: 36px; }
-  .demo-tag { display: none; }
+  .demo-tag { padding: 2px 6px; }
+}
+@media (max-width: 500px) {
+  /* Keep the Demo label beside the mark on small screens, in both styles. */
+  .wordmark:has(.demo-tag) .wordmark-img { display: none !important; }
 }
 @media (max-width: 380px) { .wordmark .wordmark-img { display: none; } }
 
@@ -983,7 +1048,6 @@ button:active:not(:disabled), .opt:active { transform: translateY(1px); }
 
 /* Nothing under 12px. */
 .pill { font-size: .75rem; padding: 1px 7px; }
-.head-right .where { font-size: .75rem; }
 .chips button { font-size: .8rem; }
 @media (max-width: 600px) { .chips button { font-size: .75rem; } }
 
@@ -1024,10 +1088,24 @@ dialog::backdrop { backdrop-filter: blur(2px); }
 .glance-item.update { --tone: var(--idle); }
 .glance-item[aria-pressed="true"] { background: color-mix(in srgb, var(--tone) 16%, var(--surface)); border-color: var(--tone); color: var(--text-strong); box-shadow: none; }
 .glance-item:disabled { opacity: .45; }
-/* Phones (icon-only agent buttons): the tag sits on the button's top corner instead of widening it. */
+/* Only the logo occupies the middle of a phone button. Neither the status light nor the selected
+   agent's arrow should shift it inside its usage ring. Leave room for the working halo outside. */
 @media (max-width: 600px) {
-  #agentPills .agent-pill { position: relative; }
-  #agentPills .agent-pill .acct { position: absolute; top: -6px; right: -2px; margin: 0; padding: 0 4px; font-size: .62rem; line-height: 1.4; z-index: 2; }
+  .agent-pill[data-agent] { position: relative; }
+  .agent-pill .light, .agent-pill .acct { position: absolute; left: 50%; transform: translateX(-50%); }
+  .agent-pill .light { top: calc(100% + 8px); width: 7px; height: 7px; }
+  .agent-pill .acct {
+    top: -12px; margin: 0; padding: 0 2px; font-size: .57rem; letter-spacing: normal; line-height: 1.35; z-index: 2;
+    max-width: calc(100% + 8px); overflow: hidden; text-overflow: ellipsis;
+  }
+  .agent-pill[data-agent] .pill-more {
+    position: absolute; right: -4px; bottom: -4px; z-index: 2; width: 16px; height: 16px;
+    margin: 0; padding: 0; line-height: 14px; opacity: 1; border-radius: 50%;
+    border: 1px solid var(--brand-purple); background: var(--surface);
+  }
+  .agent-pill[data-agent]:has(.run-dots) .pill-more {
+    top: 50%; bottom: auto; right: -5px; transform: translateY(-50%);
+  }
 }
 
 /* ---------- Confirm sheets: the button says what it does, in its colour; buttons outside the amber box ---------- */
@@ -1046,6 +1124,24 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   .filter-select select, .age-row .search input { min-height: 44px; }
 }
 .confirm .bubble { background: var(--surface); border: 1px solid var(--line); }
+
+/* Private release. Keep the full revision visible even on a narrow phone. */
+.release-confirm { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.release-confirm .confirm > p { margin: 0 0 10px; font-weight: 600; }
+.release-confirm .row .primary { flex: 2; }
+.release-preview { display: grid; gap: 12px; white-space: normal; }
+.release-id { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.release-id code { color: var(--muted); font-size: .8rem; font-variant-ligatures: none; }
+.release-id small { color: var(--muted); font-size: .8rem; }
+.release-plan { display: grid; gap: 8px; padding: 0; margin: 0; font-size: .9rem; list-style: none; }
+.release-preview .release-plan { padding: 10px 0 0 1.35rem; list-style: decimal; border-top: 1px solid var(--line); }
+.release-preview li::marker { color: var(--muted); font-weight: 600; }
+.release-status { margin: 0; font-weight: 650; }
+.release-status.passed { color: var(--good-text); background: var(--good-bg); border-radius: 8px; padding: 10px; }
+.release-status + .release-plan li { display: flex; gap: 8px; align-items: baseline; color: var(--muted); }
+.release-status + .release-plan li[aria-current] { color: var(--text); font-weight: 650; }
+.release-mark { flex: 0 0 1.2em; text-align: center; font-weight: 700; }
+.release-plan a { margin-left: auto; white-space: nowrap; }
 
 /* ---------- Loading and empty states ---------- */
 /* While the first read is under way: placeholder cards with a soft shimmer (still under reduced motion). */
@@ -1113,8 +1209,22 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   .top .status-select { order: 50; }
   .glance { order: 48; }
 }
-/* A card's account tag sits by its agent icon, on the title line. */
-.card-head > .acct { align-self: flex-start; margin: 3px 0 0; font-size: .72rem; }
+/* Preserve the session type and account first. Long project names can shrink. */
+.session-line { container: session / inline-size; display: flex; flex-wrap: wrap; gap: 1px 6px; align-items: center;
+  min-width: 0; font-size: .75rem; line-height: 1.4; color: var(--muted); }
+.session-source { font-weight: 600; overflow-wrap: anywhere; }
+.controller-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.sample-tag { border-radius: 4px; padding: 0 5px; font-weight: 700; color: var(--info-text); background: var(--info-bg); }
+.sample-notice { margin: 0 0 5px; color: var(--text-strong); font-size: .8rem; font-weight: 600; }
+.session-line .acct { margin: 0; padding: 0 4px; font-size: .65rem; }
+.session-line .where { min-width: 0; flex: 1 1 94px; text-align: right; }
+@container session (max-width: 258px) {
+  .session-line .where { flex-basis: 100%; text-align: left; }
+}
+@container session (max-width: 192px) {
+  .session-source { flex-basis: 100%; }
+  .session-line .where { flex-basis: 0; }
+}
 
 /* ---------- Views: Cards (big), Compact (short rows), Columns (a board by status) ----------
    The View buttons are kept per device (app.js applyView sets html[data-view]). Columns need a computer. */
@@ -1141,7 +1251,6 @@ html[data-view] .card.compact, html[data-view] .card.inline-open { min-height: 0
 .row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .row-head .agent-icon { margin-top: 0; width: 20px; height: 20px; }
 .row-title { flex: 1; min-width: 0; font-size: .92rem; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-where { font-size: .72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-line { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: .82rem; line-height: 1.4; }
 .row-line.you { -webkit-line-clamp: 1; color: var(--muted); font-size: .78rem; }
 .row-line.said { -webkit-line-clamp: 2; }

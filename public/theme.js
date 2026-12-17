@@ -5,6 +5,7 @@
 (function () {
   const KEY = 'agenthub_theme';
   const STYLE_KEY = 'agenthub_style';
+  const LOGO_KEY = 'agenthub_logo_motion';
   // The browser's own bar (phones) in the page colour: [light, dark] for each style.
   const BAR = { classic: ['#f5f6f8', '#0f1115'], tactile: ['#e3e5e9', '#0b0c0e'] };
   const root = document.documentElement;
@@ -21,6 +22,7 @@
   if (['classic', 'tactile'].includes(asked.style)) save(STYLE_KEY, asked.style, 'classic'); else asked.style = null;
   let choice = asked.theme || read(KEY, 'system');
   let style = (asked.style || read(STYLE_KEY, 'classic')) === 'tactile' ? 'tactile' : 'classic';
+  let playful = read(LOGO_KEY, 'playful') !== 'spin';
 
   function apply() {
     const theme = choice === 'light' || choice === 'dark' ? choice : (dark.matches ? 'dark' : 'light');
@@ -48,6 +50,11 @@
       style = next === 'tactile' ? 'tactile' : 'classic';
       save(STYLE_KEY, style, 'classic');
       apply();
+    },
+    playfulLogo: () => playful,
+    setPlayfulLogo(on) {
+      playful = on;
+      save(LOGO_KEY, on ? 'playful' : 'spin', 'playful');
     },
   };
   apply();

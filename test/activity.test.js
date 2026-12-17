@@ -2,6 +2,63 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activity } from '../public/activity.js';
 
+test('known ACP programs use distinct local marks by command, including renamed and disabled agents', async () => {
+  const { agentIconKey } = await import('../public/activity.js');
+  for (const command of ['agy', '~/.local/bin/agy', '/opt/tools/agy']) {
+    assert.equal(agentIconKey('acp-custom', { kind: 'acp', name: 'Other name', command }), 'antigravity');
+  }
+  for (const command of ['gemini', '/usr/local/bin/gemini', '~/.local/bin/gemini']) {
+    assert.equal(agentIconKey('acp-custom', { kind: 'acp', command }), 'gemini');
+  }
+  for (const [command, key] of [['cursor-agent', 'cursor'], ['/opt/bin/cursor-agent', 'cursor'], ['goose', 'goose'], ['~/.local/bin/goose', 'goose']]) {
+    assert.equal(agentIconKey('acp-custom', { kind: 'acp', name: 'Renamed', command }), key);
+  }
+  assert.equal(agentIconKey('acp-custom', { kind: 'acp', name: 'Cursor', command: 'agent' }), 'cursor');
+  assert.equal(agentIconKey('acp-custom', { kind: 'acp', name: 'Other', command: 'agent' }), 'acp');
+  assert.equal(agentIconKey('acp-custom', { kind: 'acp', name: 'Cursor', command: 'agent-helper' }), 'acp');
+  for (const [command, key] of [['opencode', 'opencode'], ['~/.opencode/bin/opencode', 'opencode'], ['dsh', 'deepseek'], ['/usr/local/bin/dsh', 'deepseek'], ['deepseek', 'acp'], ['opencode-helper', 'acp']]) {
+    assert.equal(agentIconKey('acp-custom', { kind: 'acp', command }), key);
+  }
+  for (const command of ['gemini-helper', 'other-agy', '../claude', '', undefined]) {
+    assert.equal(agentIconKey('acp-antigravity', { kind: 'acp', name: 'Antigravity', command }), 'acp');
+  }
+  assert.equal(agentIconKey('claude-extra', { kind: 'claude', command: 'agy' }), 'claude');
+  assert.equal(agentIconKey('muse'), 'muse');
+});
+
+test('lights use confirmed agent health, including idle, partial and demo states', async () => {
+  const { agentStatus } = await import('../public/activity.js');
+  const lane = { connected: true, health: 'ok', why: 'The gateway answers.' };
+  assert.equal(agentStatus(lane).health, 'ok');
+  assert.equal(agentStatus({ connected: true }).health, 'unknown');
+  assert.equal(agentStatus({ ...lane, connected: false }).health, 'down');
+  for (const health of ['idle', 'partial', 'down', 'demo']) {
+    assert.equal(agentStatus({ ...lane, health }).health, health);
+  }
+  assert.equal(agentStatus(lane, { demo: true }).health, 'demo');
+  assert.equal(agentStatus(lane, { restarting: true }).health, 'restarting');
+});
+
+test('an offline or stale board never reuses a green light or its explanation', async () => {
+  const { agentStatus } = await import('../public/activity.js');
+  const lane = { connected: true, health: 'ok', why: 'The gateway answers.' };
+  for (const boardHealth of ['offline', 'stale', 'restarting']) {
+    const status = agentStatus(lane, { boardHealth });
+    assert.equal(status.health, 'unknown');
+    assert.doesNotMatch(status.why, /gateway answers/);
+  }
+  assert.equal(agentStatus(lane, { boardHealth: 'ok' }).why, lane.why);
+});
+
+test('a slow agent cannot make another agent’s old reading appear current', async () => {
+  const { agentStatus } = await import('../public/activity.js');
+  const lane = { connected: true, health: 'ok', checkedAt: 20000, why: 'Ready to reply.' };
+  const old = agentStatus(lane, { staleBefore: 30000 });
+  assert.equal(old.health, 'unknown');
+  assert.doesNotMatch(old.why, /Ready to reply/);
+  assert.equal(agentStatus(lane, { staleBefore: 10000 }).health, 'ok');
+});
+
 test('activity lists agents with a working open card', () => {
   const a = activity([{ harness: 'codex', status: 'working' }, { harness: 'claude', status: 'idle' }]);
   assert.deepEqual([...a.working], ['codex']);
@@ -10,6 +67,45 @@ test('activity lists agents with a working open card', () => {
 
 test('activity ignores closed cards', () => {
   assert.equal(activity([{ harness: 'codex', status: 'working', closedAt: 1 }]).working.size, 0);
+});
+
+test('running counts stay per account and exclude waiting, idle, closed and completed chats', () => {
+  const live = { harness: 'claude', status: 'working' };
+  const { counts } = activity([
+    ...Array.from({ length: 5 }, (_, i) => ({ ...live, id: String(i) })),
+    { ...live, harness: 'claude-b' }, { ...live, closedAt: 100 }, { ...live, needsApproval: true },
+    ...['review', 'blocked', 'idle', 'done', 'update'].map((status) => ({ ...live, status })),
+    { harness: 'codex', status: 'idle' },
+  ]);
+  assert.deepEqual([...counts], [['claude', 5], ['claude-b', 1]]);
+  assert.equal(activity([]).counts.size, 0);
+});
+
+test('the board uses dots for one to three running chats and an exact number above three', async () => {
+  const { runningIndicator } = await import('../public/activity.js');
+  const live = { boardHealth: 'ok', health: 'ok' };
+  assert.deepEqual(runningIndicator(0, live), { count: 0, kind: 'none', label: '0 sessions running' });
+  assert.deepEqual(runningIndicator(1, live), { count: 1, kind: 'dots', label: '1 session running' });
+  for (const n of [2, 3, 4, 12]) {
+    assert.deepEqual(runningIndicator(n, live), {
+      count: n, kind: n > 3 ? 'number' : 'dots', label: `${n} sessions running`,
+    });
+  }
+  assert.equal(runningIndicator(2, { ...live, dots: '0' }).kind, 'dots');
+  const demo = { ...live, health: 'demo', demo: true };
+  assert.equal(runningIndicator(2, demo).kind, 'dots');
+  assert.equal(runningIndicator(2, { ...demo, dots: '0' }).kind, 'glow');
+});
+
+test('a stale, unavailable or restarting agent has no current running count', async () => {
+  const { runningIndicator } = await import('../public/activity.js');
+  for (const health of ['unknown', 'down', 'restarting']) {
+    assert.equal(runningIndicator(2, { boardHealth: 'ok', health }), null);
+  }
+  for (const boardHealth of ['stale', 'offline', 'restarting']) {
+    assert.equal(runningIndicator(2, { boardHealth, health: 'ok' }), null);
+  }
+  assert.equal(runningIndicator(2, { boardHealth: 'ok', health: 'partial' }).count, 2);
 });
 
 test('an agent can be both working and needing you (blocked or review)', () => {
@@ -106,6 +202,7 @@ test('boardLayout: Recent is everything else that moved in the last 24 hours, ne
     card('old', 'idle', 30),
     card('closed', 'update', 1, { closedAt: 5 }),
     card('silent', 'idle', 0.5, { lastReply: '' }),
+    card('saved-without-replay', 'idle', 1, { lastReply: '', resumeOnReply: true }),
     card('update-newer-than-running', 'update', 0.05),
     card('automatic-run', 'done', 0.2, { automated: true }), // a one-off run Hermes or Kanban started: projects only
   ];
@@ -113,7 +210,7 @@ test('boardLayout: Recent is everything else that moved in the last 24 hours, ne
   const { needs, recent } = boardLayout(cards, now);
   assert.deepEqual(needs.map((c) => c.id), ['needs']);
   // What moved last is on top, whatever its status; nothing-said-yet cards skipped.
-  assert.deepEqual(recent.map((c) => c.id), ['update-newer-than-running', 'running', 'update', 'idle-recent', 'done-recent']);
+  assert.deepEqual(recent.map((c) => c.id), ['update-newer-than-running', 'running', 'saved-without-replay', 'update', 'idle-recent', 'done-recent']);
 });
 
 test('the Continue message asks the agent to carry on to its next gate and say what it needs', async () => {

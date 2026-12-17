@@ -328,6 +328,9 @@
   box-shadow: 0 0 0 1px var(--tc-slot), 0 0 6px var(--lamp);
 }
 :root[data-style="tactile"] .light.ok { --lamp: var(--good); }
+:root[data-style="tactile"] .light.demo,
+:root[data-style="tactile"] .light.unknown { background: transparent; box-shadow: none; }
+:root[data-style="tactile"] .light.partial { --lamp: var(--waiting); }
 :root[data-style="tactile"] .light.idle { --lamp: var(--idle); box-shadow: 0 0 0 1px var(--tc-slot); }
 :root[data-style="tactile"] .light.restarting { --lamp: var(--restarting); }
 :root[data-style="tactile"] .light.down,

@@ -70,4 +70,9 @@ test('Muse Code is listed only where it is installed or switched on', () => {
   const missing = byKey(welcomeChecks(s, bare.env, bare.facts)).muse;
   assert.equal(missing.state, 'not-installed');
   assert.equal(missing.steps[0].link, LINKS.muse);
+  assert.equal(LINKS.muse, 'https://dev.meta.ai/docs/muse-code');
+  s.agents.muse.command = '~/gone/muse';
+  const moved = byKey(welcomeChecks(s, has.env, has.facts)).muse;
+  assert.notEqual(moved.state, 'ready');
+  assert.match(moved.steps[0].text, /Settings/);
 });

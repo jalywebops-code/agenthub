@@ -27,6 +27,22 @@ Push is delivered through your browser maker's push service (Apple, Google, Mozi
 
 Run an [ntfy](https://ntfy.sh) server where only you can reach it (for example on your Tailscale network), then on the computer AgentHub runs on enter its address and a hard-to-guess topic. Anyone who knows the topic can read the alerts, so treat it like a password. Only the computer AgentHub runs on can set the Mac alert and ntfy; any logged-in device can add or remove itself for push.
 
+## Check the count from an alert app
+
+An app you trust can check the current waiting count without a board login. This is off by default.
+
+1. On the computer running AgentHub, sign in at `localhost` and open **Settings → Optional features**.
+2. Choose **Create wake token**, confirm, then copy the token into the app's secret storage. AgentHub shows it once.
+3. Have the app send `GET /api/wake` with an `Authorization` header set to `Bearer`, a space and the token.
+   Use the board's [Tailscale HTTPS address](phone-access.md) from another device. Never put the token in the URL.
+
+The only response data is a count such as `{"count":2}`. It includes open chats awaiting approval, an answer
+or review in the latest board snapshot. It contains no names, paths, IDs or messages. The token cannot open
+the board or take any action. It stays valid when you lock the board.
+
+**Replace wake token** immediately invalidates the previous token. **Revoke wake token** switches access off.
+Both are in **Settings → Optional features** on the computer. Neither changes your other alerts.
+
 ## Turning it off
 
 Each device has its own switch under Settings → Notifications: the chime checkbox, **Turn off alerts to this device**, the Mac checkbox and the ntfy checkbox. A device that stops accepting alerts is removed automatically.

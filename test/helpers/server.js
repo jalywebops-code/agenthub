@@ -5,16 +5,19 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { hashPin } from '../../lib/auth.js';
+import { writeSetup } from '../../lib/setup.js';
 
 const freePort = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
-export async function boot() {
+export async function boot({ setup, prepareHome } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-home-'));
   const data = path.join(home, 'data');
   fs.mkdirSync(data, { recursive: true });
+  if (setup) writeSetup(path.join(data, 'setup.json'), setup); // before startup can read a personal setup.local.json
   fs.writeFileSync(path.join(data, 'pin'), hashPin('12345678'), { mode: 0o600 });
   const port = await freePort();
   const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+  prepareHome?.({ home, root, port });
   const child = spawn(process.execPath, [path.join(root, 'server.js')], { env: { PATH: process.env.PATH, HOME: home, AGENTHUB_DATA_DIR: data, AGENTHUB_PORT: String(port) }, stdio: 'ignore' });
   const base = `http://localhost:${port}`;
   for (let i = 0; i < 100; i++) {
