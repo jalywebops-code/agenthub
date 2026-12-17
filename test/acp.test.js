@@ -103,10 +103,12 @@ test('chats the board started come back after a restart, with their history read
   const card = (await again.mod.collect()).cards[0];
   assert.equal(card.title, 'Remember me');
   assert.match(card.note, /Could not read this chat's history/);
+  await assert.rejects(again.mod.send(card, { kind: 'reply', message: 'follow up' }), /Could not read this chat's history/);
+  assert.deepEqual((await again.host.request('test/log')).log, []);
 });
 
-test('an agent that can list its chats shows them, with their history', async () => {
-  const { mod } = lane({ FAKE_ACP_LIST: '1' });
+test('an agent offering both load and resume (OpenCode) replays history with load', async () => {
+  const { mod, host } = lane({ FAKE_ACP_LIST: '1' });
   const res = await mod.collect();
   assert.match(res.why, /answers/);
   const card = res.cards.find((c) => c.ref === 'old1');
@@ -115,6 +117,91 @@ test('an agent that can list its chats shows them, with their history', async ()
   assert.match(card.lastReply, /Renamed it everywhere/);
   assert.equal(card.status, 'waiting', 'the agent spoke last, an hour ago');
   assert.deepEqual((await mod.messages(card)).map((m) => m.role), ['you', 'agent']);
+  await mod.send(card, { kind: 'reply', message: 'yes' });
+  assert.deepEqual((await host.request('test/log')).log.map((l) => l.text), ['yes']);
+});
+
+test('a resume-only agent (DeepSeek Harness) stays idle until a reply and resumes once in its original folder', async () => {
+  const reg = memory();
+  reg.write({ 'acp-example': [{ sessionId: 'old1', cwd: '/tmp/old-folder', updatedAt: new Date().toISOString() }] });
+  const { mod, host } = lane({ FAKE_ACP_LIST: '1', FAKE_ACP_RESUME_ONLY: '1' }, reg);
+  const card = await cardOf(mod);
+  assert.equal(card.title, 'Older chat');
+  assert.match(card.note, /earlier messages/i);
+  assert.equal(card.resumeOnReply, true);
+  assert.deepEqual(await mod.messages(card), []);
+  assert.deepEqual((await host.request('test/log')).log, []);
+  await mod.send(card, { kind: 'reply', message: 'first' });
+  const next = await cardOf(mod);
+  assert.equal(next.lastReply, 'You said: first');
+  assert.equal(next.note, '');
+  assert.ok(!next.resumeOnReply);
+  await mod.send(next, { kind: 'reply', message: 'second' });
+  assert.deepEqual((await host.request('test/log')).log, [
+    { resume: { sessionId: 'old1', cwd: '/tmp/example', mcpServers: [] } },
+    { sessionId: 'old1', text: 'first', blocks: ['text'] },
+    { sessionId: 'old1', text: 'second', blocks: ['text'] },
+  ]);
+});
+
+test('a refused resume sends nothing and starts no replacement chat', async () => {
+  const { mod, host } = lane({ FAKE_ACP_LIST: '1', FAKE_ACP_RESUME_ONLY: '1', FAKE_ACP_BUSY: '1' });
+  const card = await cardOf(mod);
+  await assert.rejects(mod.send(card, { kind: 'reply', message: 'hello' }), /Cannot resume this session/);
+  assert.deepEqual((await host.request('test/log')).log, [{ resume: { sessionId: 'old1', cwd: '/tmp/example', mcpServers: [] } }]);
+  assert.equal((await cardOf(mod)).lastPrompt, '');
+});
+
+test('two replies during one resume share the session and take turns', async () => {
+  const { mod, host } = lane({ FAKE_ACP_LIST: '1', FAKE_ACP_RESUME_ONLY: '1' });
+  const card = await cardOf(mod);
+  const replies = await Promise.all(['slow first', 'second'].map((message) => mod.send(card, { kind: 'reply', message })));
+  assert.deepEqual(replies[1], { queued: true });
+  const log = await until(async () => { const rows = (await host.request('test/log')).log; return rows.length === 3 && rows; }, 'both messages');
+  assert.equal(log[0].resume.sessionId, card.ref);
+  assert.deepEqual(log.slice(1).map((l) => l.text), ['slow first', 'second']);
+});
+
+test('OpenCode child activity never overwrites the parent conversation and its approval names the subagent', async () => {
+  const _meta = { 'opencode/child-session': { id: 'child', parentID: 'parent', title: 'Helper' } };
+  const host = {
+    info: async () => ({ agentCapabilities: { sessionCapabilities: { list: {} }, loadSession: true } }),
+    on(method, fn) { if (method === 'session/update') this.update = fn; },
+    handle(method, fn) { if (method === 'session/request_permission') this.ask = fn; },
+    async request(method, params) {
+      if (method === 'session/list') return { sessions: [
+        { sessionId: 'parent', title: 'Parent', cwd: '/tmp/example' },
+        { sessionId: 'child', title: 'Helper', cwd: '/tmp/example', _meta },
+      ] };
+      if (method === 'session/load') this.update({ sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: params.sessionId } } });
+      return {};
+    },
+  };
+  const mod = createAcpLane({ id: 'acp-open', label: 'OpenCode', bin: '/bin/opencode', args: ['acp'] }, { host, registry: memory() });
+  const cards = (await mod.collect()).cards;
+  const child = cards.find((c) => c.ref === 'child');
+  assert.ok(child.subagent && child.automated);
+  host.update({ sessionId: 'parent', update: { _meta, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'child update' } } });
+  host.update({ sessionId: 'parent', update: { _meta, sessionUpdate: 'session_info_update', title: 'Child title' } });
+  const pending = host.ask({ sessionId: 'parent', toolCall: { _meta, toolCallId: 'child:1', kind: 'read', title: 'Read example' },
+    options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }] });
+  const parent = (await mod.collect()).cards.find((c) => c.ref === 'parent');
+  assert.equal(parent.title, 'Parent');
+  assert.equal(parent.lastReply, 'parent');
+  assert.match(parent.request.ask, /OpenCode subagent/);
+  await mod.send(parent, { kind: 'approve', expectPrompt: true, expectText: parent.pendingPrompt });
+  assert.equal((await pending).outcome.optionId, 'once');
+});
+
+test('a resume-only chat with no absolute folder is read-only and never falls back to home', async () => {
+  const reg = memory();
+  reg.write({ 'acp-example': [{ sessionId: 'missing', cwd: 'relative', title: 'Old', updatedAt: new Date().toISOString() }] });
+  const { mod, host } = lane({ FAKE_ACP_LIST: '1', FAKE_ACP_RESUME_ONLY: '1' }, reg);
+  const card = await cardOf(mod);
+  assert.equal(card.ref, 'missing');
+  assert.equal(card.canReply, false);
+  await assert.rejects(mod.send(card, { kind: 'reply', message: 'hello' }), /folder/);
+  assert.deepEqual((await host.request('test/log')).log, []);
 });
 
 test('an agent that cannot list says the board shows only the chats it started', async () => {

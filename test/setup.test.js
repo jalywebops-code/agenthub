@@ -17,6 +17,21 @@ test('the defaults name nobody and point only at standard install locations', ()
   assert.deepEqual(d.projects.groups, []);
 });
 
+test('older setups inherit ACP icon paths and keep local overrides', () => {
+  const file = path.join(tmp(), 'setup.json');
+  fs.writeFileSync(file, JSON.stringify({ icons: { claude: '/custom.png' } }));
+  const icons = loadSetup(file).icons;
+  assert.equal(icons.antigravity, '/Applications/Antigravity IDE.app/Contents/Resources/Antigravity IDE.icns');
+  assert.equal(icons.gemini, '~/.local/share/agenthub/icons/gemini.png');
+  assert.equal(icons.opencode, '~/.local/share/agenthub/icons/opencode.png');
+  assert.equal(icons.deepseek, '~/.local/share/agenthub/icons/deepseek.png');
+  assert.equal(icons.cursor, '~/.local/share/agenthub/icons/cursor.png');
+  assert.equal(icons.goose, '~/.local/share/agenthub/icons/goose.png');
+  assert.equal(icons.claude, '/custom.png');
+  fs.writeFileSync(file, JSON.stringify({ icons: { antigravity: '/other.png' } }));
+  assert.equal(loadSetup(file).icons.antigravity, '/other.png');
+});
+
 test('a missing setup file is made from the seed once; afterwards the file wins', () => {
   const dir = tmp();
   const file = path.join(dir, 'setup.json');

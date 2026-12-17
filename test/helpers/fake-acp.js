@@ -4,6 +4,7 @@
 import readline from 'node:readline';
 
 const sessions = new Map();
+const resumeOnly = process.env.FAKE_ACP_RESUME_ONLY === '1';
 if (process.env.FAKE_ACP_LIST === '1') {
   sessions.set('old1', { cwd: '/tmp/example', title: 'Older chat', updatedAt: new Date(Date.now() - 3600e3).toISOString(),
     history: [{ role: 'you', text: 'Rename the helper' }, { role: 'agent', text: 'Renamed it everywhere. Want the tests run too?' }] });
@@ -23,7 +24,7 @@ async function handle(m) {
   const p = m.params || {};
   switch (m.method) {
     case 'initialize': return { protocolVersion: 1, agentInfo: { name: 'fake-acp', version: '1' }, authMethods: [{ id: 'login', name: 'Login', description: 'Run the agent login command first.' }],
-      agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, ...(process.env.FAKE_ACP_LIST === '1' ? { sessionCapabilities: { list: {} } } : {}) } };
+      agentCapabilities: { loadSession: !resumeOnly, promptCapabilities: { image: true }, ...(process.env.FAKE_ACP_LIST === '1' ? { sessionCapabilities: { list: {}, resume: {} } } : {}) } };
     case 'authenticate':
       if (process.env.FAKE_ACP_AUTH === 'ok') { authed = true; return {}; }
       throw { code: -32000, message: 'auth required' };
@@ -34,7 +35,15 @@ async function handle(m) {
       return { sessionId };
     }
     case 'session/list': return { sessions: [...sessions].map(([sessionId, s]) => ({ sessionId, cwd: s.cwd, title: s.title || null, updatedAt: s.updatedAt })) };
+    case 'session/resume': {
+      log.push({ resume: p });
+      const s = sessions.get(p.sessionId);
+      if (!s || p.cwd !== s.cwd || s.active || process.env.FAKE_ACP_BUSY === '1') throw { code: -32602, message: 'Cannot resume this session' };
+      s.active = true;
+      return {};
+    }
     case 'session/load': {
+      if (resumeOnly) throw { code: -32601, message: 'load unavailable' };
       const s = sessions.get(p.sessionId);
       if (!s) throw { code: -32602, message: 'unknown session' };
       for (const h of s.history) update(p.sessionId, { sessionUpdate: h.role === 'you' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: h.text } });
@@ -45,6 +54,7 @@ async function handle(m) {
       if (!s) throw { code: -32602, message: 'unknown session' };
       const text = String(p.prompt?.[0]?.text || '');
       log.push({ sessionId: p.sessionId, text, blocks: p.prompt.map((b) => b.type) });
+      if (resumeOnly && p.sessionId === 'old1' && !s.active) throw { code: -32602, message: 'Session is inactive' };
       s.history.push({ role: 'you', text });
       let reply = `You said: ${text}`;
       if (text.startsWith('danger')) {

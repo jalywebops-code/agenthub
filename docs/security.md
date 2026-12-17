@@ -31,11 +31,21 @@ AgentHub can act on your AI agents, so it is built to be reachable only by you.
   private address you choose. Requests are accepted only for the board's own host names. See
   [phone access](phone-access.md).
 
+## Count-only access
+
+The optional [wake token](notifications.md#check-the-count-from-an-alert-app) works only for `GET /api/wake`.
+AgentHub checks it before reading any login cookie. A request carrying it anywhere else gets `403`, even with
+a valid login. The count remains available while the board is locked. Treat the token as a secret.
+
+Only a signed-in user on the computer can create, replace or revoke the token, with confirmation each time.
+AgentHub generates 32 random bytes and shows the token once. It stores only the SHA-256 hash in
+`.data/wake-token` with mode `0600`. If the token is lost or exposed, replace or revoke it immediately.
+
 ## Who can make it act
 
 Anything that acts (answer, approve, reply, end, new chat, hand off, settings, restart) needs the board page itself:
 the server checks the page's origin and an action token handed out only with the login and kept in the page's own
-storage, never in a cookie. A script with no browser login gets nothing, and a login cookie leaked to another site
+storage, never in a cookie. A script with no browser login cannot act, and a login cookie leaked to another site
 on the same host name can read but can't act. Every action asks for a confirmation (Continue and Continue at a reset
 time are one tap, with Undo or Cancel instead) and is logged in `.data/actions.log`.
 
@@ -46,13 +56,21 @@ for `localhost` by name.
 
 ## What leaves your computer
 
+- **Mic** uses your browser's [speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition).
+  Your browser may send audio to Google, Apple, or another speech service for transcription. This can happen as
+  soon as you start dictating, even if you never submit the text. Type instead to avoid sharing audio.
+- **Suggestions** send your draft and relevant chat text to Claude Code when you press Suggest. **Ask**, hand-offs,
+  replies and new chats use the agent you choose. Agents can send content to their providers, including Google
+  for Antigravity. The Slack lane reads and sends messages through Slack.
+- **Alerts** can send a waiting count through a browser push service or your ntfy server. See [notifications](notifications.md).
 - **Plan usage (optional):** to draw the Claude usage rings, the board asks Anthropic for each Claude account's usage
   every 5 minutes, using that account's own sign-in from the macOS Keychain (or Claude Code's credentials file). The
   sign-in is only sent to Anthropic; it is never logged, stored, shown or renewed by the board. Switch the rings off
   in Settings to stop this.
 - **Link previews:** only when you tap one, headless Chrome on your computer opens the link (a fresh empty profile
   every time, never your browser's) and screenshots it. Machines on your private network are never opened this way.
-- Everything else (cards, chats, settings, images, logs) stays on your computer.
+- The board stores its setup, logs and uploaded images on the computer running AgentHub. If a local service or
+  the selected account fails, AgentHub reports the failure. Switching accounts or providers requires your choice.
 
 ## Agents and their instructions
 

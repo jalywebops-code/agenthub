@@ -144,10 +144,13 @@ def message(p):
 
 async def cmd_live(client, _p):
     out = []
-    for r in (await rpc(client, 'session.active_list')).get('sessions', []):
-        key = r.get('session_key')
-        if not key:
-            continue
+    result = await rpc(client, 'session.active_list')
+    if not isinstance(result, dict) or not isinstance(result.get('sessions'), list):
+        raise BridgeError('Hermes gateway returned no session list')
+    for r in result['sessions']:
+        if not isinstance(r, dict) or not r.get('session_key'):
+            raise BridgeError('Hermes gateway returned an invalid session')
+        key = r['session_key']
         item = {k: r.get(k) for k in ('session_key', 'status', 'last_active', 'title')}
         try:  # a read of the owner's pending-prompt projection; it builds or changes nothing
             res = await rpc(client, 'approval.pending', session_id=key)

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detect, mergeChanges } from '../lib/detect.js';
+import { acpPresets, detect, mergeChanges } from '../lib/detect.js';
 import { applyChanges, defaultSetup, loadSetup } from '../lib/setup.js';
 
 const HOME = '/Users/you';
@@ -97,6 +97,18 @@ test('a brand-new install runs Detect once; an existing setup or a seed never do
   assert.equal(runs, 1);
 });
 
+test('Muse Code setup distinguishes a desktop app, a working command and a replacement that needs confirmation', async () => {
+  const { museInstallation } = await import('../lib/detect.js');
+  const desktop = '/Applications/Muse.app/Contents/MacOS/Muse';
+  const appOnly = computer({ programs: [desktop] });
+  assert.deepEqual(museInstallation('muse', appOnly), { commandFound: false });
+  assert.deepEqual(museInstallation(desktop, appOnly), { commandFound: false });
+  const installed = computer({ programs: [desktop, `${HOME}/.local/bin/muse`, '/tools/custom'] });
+  assert.deepEqual(museInstallation('muse', installed), { commandFound: true });
+  assert.deepEqual(museInstallation('/tools/custom', installed), { commandFound: true });
+  assert.deepEqual(museInstallation('~/gone/muse', installed), { commandFound: false, suggestedCommand: '~/.local/bin/muse' });
+});
+
 test('Muse Code: switched on when its command is found, left alone when it is not, only offered once you switched it off', () => {
   const programs = [`${HOME}/.local/bin/claude`, `${HOME}/.local/bin/muse`];
   const found = detect(defaultSetup(), computer({ programs }));
@@ -144,4 +156,44 @@ test('Antigravity is offered as an Agent Client Protocol agent (agy acp), never 
   const have = defaultSetup();
   have.agents.acp = [{ id: 'acp-antigravity', label: 'Antigravity', command: '~/.local/bin/agy', args: ['acp'], enabled: true }];
   assert.equal(detect(have, computer({ programs })).some((i) => i.id === 'acp:agy'), false);
+});
+
+test('OpenCode and DeepSeek Harness have matching opt-in Detect and Add an agent commands', () => {
+  const env = computer({ programs: [HOME + '/.opencode/bin/opencode', '/opt/homebrew/bin/dsh'] });
+  const items = detect(defaultSetup(), env).filter((i) => i.agent === 'acp');
+  const expected = [
+    { label: 'OpenCode', command: '~/.opencode/bin/opencode', args: ['acp'] },
+    { label: 'DeepSeek Harness', command: '/opt/homebrew/bin/dsh', args: ['--profile', 'acp'] },
+  ];
+  assert.deepEqual(ids(items), ['acp:dsh', 'acp:opencode']);
+  assert.ok(items.every((i) => i.suggested === false));
+  assert.deepEqual(mergeChanges(items).agents.addAcp, expected.map((a) => ({ ...a, source: 'detected' })));
+  for (const agent of expected) {
+    const preset = acpPresets(env).find((a) => a.label === agent.label);
+    assert.equal(preset.command, agent.command);
+    assert.deepEqual(preset.args, agent.args);
+  }
+  const have = defaultSetup();
+  have.agents.acp = expected.map((a, i) => ({ ...a, label: 'Renamed ' + i, enabled: false, source: 'manual' }));
+  assert.ok(!detect(have, env).some((i) => i.agent === 'acp'));
+  const onPath = computer({ programs: ['/opt/homebrew/bin/opencode', HOME + '/.local/bin/dsh'] });
+  assert.deepEqual(ids(detect(defaultSetup(), onPath).filter((i) => i.agent === 'acp')), ids(items));
+});
+
+test('a DeepSeek model, an unrelated distributed shell, or no installation adds no agent', () => {
+  const env = computer({ programs: ['/opt/homebrew/bin/deepseek', '/opt/homebrew/bin/dsh'], folders: [HOME + '/.opencode'] });
+  env.realpath = () => '/opt/homebrew/Cellar/dsh/0.25.10/bin/dsh';
+  assert.ok(!detect(defaultSetup(), env).some((i) => i.agent === 'acp'));
+  assert.equal(acpPresets(env).find((a) => a.id === 'deepseek').command, '', 'the wizard must not start the shell either');
+  assert.ok(!detect(defaultSetup(), computer()).some((i) => i.agent === 'acp'));
+  assert.equal(acpPresets(computer()).find((a) => a.id === 'deepseek').command, 'dsh');
+});
+
+test('a distributed shell before DeepSeek Harness on PATH does not hide the harness', () => {
+  const programs = ['/opt/homebrew/bin/dsh', '/tools/dsh'];
+  const env = computer({ programs, pathDirs: programs.map((p) => path.dirname(p)) });
+  env.realpath = (file) => file === programs[0] ? '/opt/homebrew/Cellar/dsh/1/bin/dsh' : '/tools/@deepseek-ai/dsh/lib/bin.js';
+  const found = detect(defaultSetup(), env).find((a) => a.id === 'acp:dsh');
+  assert.equal(found.change.agents.addAcp[0].command, '/tools/dsh');
+  assert.equal(acpPresets(env).find((a) => a.id === 'deepseek').command, '/tools/dsh');
 });

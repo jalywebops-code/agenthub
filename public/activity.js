@@ -1,15 +1,123 @@
-// Which agents are busy right now, for the glow on agent buttons. Pure, so the tests can import it too.
+// Board display rules shared by the page and the tests.
+
+/** Match known ACP programs even when renamed. Cursor's generic "agent" alias needs its name too. */
+export function agentIconKey(harness, { kind, command, name } = {}) {
+  if (kind === 'claude') return 'claude';
+  if (kind === 'acp') {
+    const program = String(command || '').split('/').pop();
+    if (program === 'agy') return 'antigravity';
+    if (program === 'gemini') return 'gemini';
+    if (program === 'cursor-agent' || (program === 'agent' && /^cursor$/i.test(name))) return 'cursor';
+    if (program === 'goose') return 'goose';
+    if (program === 'opencode') return 'opencode';
+    if (program === 'dsh') return 'deepseek';
+    return 'acp';
+  }
+  return harness;
+}
+
+/** The button, its menu and Settings all report the same check. A working demo or
+ * a cached board cannot confirm that an agent on the computer is ready. */
+export function agentStatus(lane, { demo, boardHealth, restarting, staleBefore } = {}) {
+  if (demo || lane?.health === 'demo') return { health: 'demo', label: 'Demo', why: 'Sample chats only. No live connection check.' };
+  if ((boardHealth && boardHealth !== 'ok') || (staleBefore && (!lane?.checkedAt || lane.checkedAt < staleBefore))) {
+    return { health: 'unknown', label: 'Unknown', why: 'AgentHub has no current reading. Refresh to check again.' };
+  }
+  if (restarting) return { health: 'restarting', label: 'Restarting', why: 'Waiting for the gateway to restart.' };
+  const labels = { ok: 'Ready', idle: 'Idle', partial: 'Partial', down: 'Down', unknown: 'Unknown' };
+  const health = lane?.connected === false ? 'down' : lane?.health;
+  if (!Object.hasOwn(labels, health) || (health === 'ok' && !lane.connected)) {
+    return { health: 'unknown', label: 'Unknown', why: 'No confirmed status for this agent.' };
+  }
+  return { health, label: labels[health], why: lane.why || lane.reason || '' };
+}
+
+// Only known channel names can become labels. Other lanes use "source" for diagnostics,
+// including process ids, branch names and tool output, which belong in Details.
+const CHANNELS = new Map(Object.entries({
+  desktop: 'App', local: 'Local', cli: 'Terminal', tui: 'Terminal', terminal: 'Terminal',
+  webchat: 'Web chat', web: 'Web', slack: 'Slack', telegram: 'Telegram', discord: 'Discord',
+  signal: 'Signal', whatsapp: 'WhatsApp', imessage: 'iMessage', webhook: 'Webhook', teams: 'Teams',
+  cron: 'Scheduled', kanban: 'Kanban', oneshot: 'One-shot', batch: 'Batch', acp: 'ACP',
+}));
+
+/** Where this conversation lives is independent of its account and whether it can be answered. */
+export function sessionLabel(c, lane = {}) {
+  const kind = lane.kind || c.harness;
+  if (kind === 'slack') return c.slackAgent ? `${c.slackAgent} · Slack` : 'Slack · Thread';
+  if (kind === 'acp') return `${lane.name || 'Agent'} · ACP${c.subagent ? ' · Subagent' : ''}`;
+  if (kind === 'muse') return 'Muse Code · CLI';
+  const name = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes', openclaw: 'OpenClaw' }[kind] || lane.name || 'Agent';
+  let source;
+  if (kind === 'claude' || kind === 'codex') {
+    if (c.inApp) source = 'App';
+    else if (c.paneId) source = c.detached ? 'Detached tmux' : 'Terminal';
+    else if (c.readOnly && c.readOnlyTag) source = c.readOnlyTag;
+    else if (c.subagent) source = 'Subagent';
+    else if (c.entrypoint === 'sdk-cli' || (kind === 'codex' && c.automated)) source = 'One-shot';
+    else if (c.terminalLog) source = 'Terminal log';
+    else if (c.entrypoint === 'cli' || c.source === 'cli') source = 'Terminal';
+    else if (c.entrypoint === 'claude-vscode') source = 'VS Code';
+    else if (c.source === 'vscode') source = 'App or editor';
+  } else if (kind === 'hermes' || kind === 'openclaw') {
+    source = kind === 'openclaw' && c.automated ? 'Subagent' : CHANNELS.get(String(c.source || '').toLowerCase());
+  }
+  return `${name} · ${source || 'Unknown source'}`;
+}
+
+const controllerNames = new Map(Object.entries({
+  hermes: 'Hermes', openclaw: 'OpenClaw', codex: 'Codex', claude: 'Claude Code',
+  gemini: 'Gemini CLI', antigravity: 'Antigravity', opencode: 'OpenCode', deepseek: 'DeepSeek Harness',
+}));
+
+/** Only a process relationship or a live task addressed to this exact helper counts. */
+export function sessionController(c, lanes = {}) {
+  const { agent, kind } = c.controller || {};
+  const name = controllerNames.get(agent);
+  if (name && kind === 'parent') return { agent, kind, name, caption: `via ${name}` };
+  if (agent === 'hermes' && kind === 'kanban') return { agent, kind, name, caption: 'Hermes builder' };
+  const d = c.delegation;
+  if (d?.role === 'to' && d.state === 'working') {
+    const from = d.from?.harness;
+    const sender = Object.hasOwn(lanes, from) ? lanes[from].name : controllerNames.get(from);
+    if (sender) return { agent: from, kind: 'delegation', name: sender, caption: `Task from ${sender}` };
+  }
+  return null;
+}
+
+/** Keep a single button per account even when some sessions are direct and others are builders. */
+export function controllerCounts(cards, harness, lanes) {
+  const counts = new Map();
+  for (const c of cards || []) {
+    if (c.harness !== harness || c.closedAt || c.status === 'done') continue;
+    const owner = sessionController(c, lanes);
+    if (!owner) continue;
+    const key = `${owner.agent}:${owner.kind}`;
+    if (!counts.has(key)) counts.set(key, { ...owner, count: 0 });
+    counts.get(key).count++;
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.caption.localeCompare(b.caption));
+}
 
 /** Agent keys with at least one open (not closed) card that is working, and that needs you (blocked or review). */
 export function activity(cards) {
-  const working = new Set();
+  const counts = new Map();
   const needsYou = new Set();
   for (const c of cards || []) {
     if (c.closedAt) continue;
-    if (c.status === 'working') working.add(c.harness);
+    if (c.status === 'working' && !c.needsApproval) counts.set(c.harness, (counts.get(c.harness) || 0) + 1);
     if (c.status === 'blocked' || c.status === 'review') needsYou.add(c.harness);
   }
-  return { working, needsYou };
+  return { working: new Set(counts.keys()), counts, needsYou };
+}
+
+/** A missing reading is different from a confirmed zero. Only the demo supports comparing the old glow. */
+export function runningIndicator(count, { boardHealth, health, demo, dots }) {
+  if (boardHealth !== 'ok' || !['ok', 'partial', 'idle', 'demo'].includes(health)) return null;
+  const label = count === 1 ? '1 session running' : `${count} sessions running`;
+  let kind = 'none';
+  if (count) kind = demo && dots === '0' ? 'glow' : count > 3 ? 'number' : 'dots';
+  return { count, kind, label };
 }
 
 /** Whether your folded projects stay folded: not while Needs you, a status chip or a search is on, so nothing
@@ -81,10 +189,10 @@ const RECENT_MS = 24 * 3600 * 1000;
 
 export function boardLayout(cards, now = Date.now()) {
   const needs = newestFirst(cards.filter(isNeedsYou));
-  // What you touched or heard from last goes on top, whatever its status. A card with nothing said yet is skipped.
+  // A saved chat with no transcript replay is still recent. Skip genuinely empty chats.
   // Automatic runs (Kanban, `codex exec`, `claude -p`, subagents) stay in their projects only.
   const recent = newestFirst(cards.filter((c) => !isNeedsYou(c) && !c.closedAt && !c.automated && now - (c.lastActivity || 0) < RECENT_MS
-    && (c.status === 'working' || (c.lastReply || c.replyEnd || '').trim())));
+    && (c.status === 'working' || c.resumeOnReply || (c.lastReply || c.replyEnd || '').trim())));
   const groups = new Map();
   for (const c of cards) {
     if (!groups.has(c.project)) groups.set(c.project, []);

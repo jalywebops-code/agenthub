@@ -32,13 +32,24 @@
   <!-- Sticky bar: logo, New chat, settings. Everything below it scrolls with the page. -->
   <header class="topbar">
     <div class="top-row">
-      <h1 class="wordmark"><button type="button" class="wordmark-btn" id="logoRefresh" title="Refresh: read every agent now" aria-label="AgentHub: refresh, read every agent now"><img class="mark-logo logo-classic" src="/brand/mark.png?v=3" width="28" height="28" alt=""><img class="mark-logo logo-tactile logo-dark" src="/brand/tactile-mark.svg?v=3" width="28" height="28" alt="" hidden><img class="mark-logo logo-tactile logo-light" src="/brand/tactile-mark-light.svg?v=3" width="28" height="28" alt="" hidden><img class="wordmark-img logo-classic" src="/brand/wordmark.png?v=3" width="104" height="22" alt=""><img class="wordmark-img logo-tactile logo-dark" src="/brand/tactile-wordmark.svg?v=3" width="95" height="22" alt="" hidden><img class="wordmark-img logo-tactile logo-light" src="/brand/tactile-wordmark-light.svg?v=3" width="95" height="22" alt="" hidden></button></h1>
+      <h1 class="wordmark">
+        <button type="button" class="wordmark-btn" id="logoRefresh" title="Refresh: read every agent now" aria-label="AgentHub: refresh, read every agent now">
+          <span class="logo-mark" aria-hidden="true">
+            <img class="mark-logo logo-classic" src="/brand/mark.png?v=3" width="28" height="28" alt="">
+            <img class="mark-logo logo-tactile logo-dark" src="/brand/tactile-mark.svg?v=3" width="28" height="28" alt="" hidden>
+            <img class="mark-logo logo-tactile logo-light" src="/brand/tactile-mark-light.svg?v=3" width="28" height="28" alt="" hidden>
+            <canvas hidden></canvas>
+          </span>
+          <img class="wordmark-img logo-classic" src="/brand/wordmark.png?v=3" width="104" height="22" alt="">
+          <img class="wordmark-img logo-tactile logo-dark" src="/brand/tactile-wordmark.svg?v=3" width="95" height="22" alt="" hidden>
+          <img class="wordmark-img logo-tactile logo-light" src="/brand/tactile-wordmark-light.svg?v=3" width="95" height="22" alt="" hidden>
+        </button>
+      </h1>
       <span class="updated" id="updated" aria-live="polite"></span>
-      <!-- Light / dark: here on computers; on phones it is in the Settings sheet's bar instead (the copy further down). -->
+      <!-- Light / dark in the computer header. The board menus also have the shortcut on every device. -->
       <button type="button" class="refresh-btn theme-btn" id="themeBtn" aria-label="Switch to light mode" title="Switch to light mode"><svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></g></svg><svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
       <button type="button" class="refresh-btn clock-btn" id="refreshBtn" aria-label="Refresh: read every agent now" title="Refresh: read every agent now"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button type="button" class="new-chat" id="newChat" aria-label="Start a new chat">+ New<span class="nc-long"> chat</span></button>
-      <button type="button" class="gear" id="lockBtn" aria-label="Lock AgentHub" title="Lock AgentHub" hidden>🔒</button>
       <button type="button" class="gear" id="settingsBtn" aria-label="Settings" title="Settings">⚙︎</button>
     </div>
   </header>
@@ -124,8 +135,9 @@
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <form method="dialog" class="sheet-head">
       <h2 id="sheetTitle">Details</h2>
-      <!-- Quick settings: shown in the Settings sheet only (app.js openSettings), on phones. Light / dark, kept on this device. -->
+      <!-- Theme and lock shortcuts in the All, agent and Settings menus only (app.js openMenuSheet). -->
       <div class="sheet-quick" id="sheetQuick" hidden>
+        <button type="button" class="refresh-btn" id="lockBtn" aria-label="Lock AgentHub" title="Lock AgentHub" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></button>
         <button type="button" class="refresh-btn theme-btn" id="themeBtnQuick" aria-label="Switch to light mode" title="Switch to light mode"><svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></g></svg><svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
       </div>
       <button class="ghost" value="close" aria-label="Close">Close</button>

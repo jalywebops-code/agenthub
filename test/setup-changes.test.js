@@ -85,10 +85,12 @@ test('New chat passes the default model, after the folder for a wrapper', () => 
     ['/usr/bin/env', 'CLAUDE_CONFIG_DIR=/h/.claude-work', 'claude', 'hi']);
 });
 
-test('suggestions: the account chosen in Settings, else the chat\'s own, else the first', () => {
-  const ids = new Set(['personal', 'work']);
-  assert.equal(suggestAgent({ harness: 'work' }, ids, 'personal', ''), 'work');
-  assert.equal(suggestAgent({ harness: 'hermes' }, ids, 'personal', ''), 'personal');
-  assert.equal(suggestAgent({ harness: 'work' }, ids, 'personal', 'personal'), 'personal');
-  assert.equal(suggestAgent({ harness: 'work' }, ids, 'personal', 'switched-off'), 'work');
+test('suggestions honor an explicit choice even when the chat belongs to another Claude account', () => {
+  const s = base();
+  const card = { harness: 'work', kind: 'claude' };
+  assert.equal(suggestAgent(card, s), 'work');
+  const chosen = applyChanges(s, { suggest: { agent: 'personal' } }).setup;
+  assert.equal(suggestAgent(card, chosen), 'personal');
+  const off = applyChanges(chosen, { agents: { claude: [{ id: 'personal', enabled: false }] } }).setup;
+  assert.throws(() => suggestAgent(card, off), /Claude Personal.*off/i);
 });

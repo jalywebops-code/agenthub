@@ -71,10 +71,43 @@ test('a session started in the Claude app is tagged and told to be answered ther
   const app = cards.find((c) => c.ref === 'e1');
   const term = cards.find((c) => c.ref === 'a1');
   assert.equal(app.inApp, true);
+  assert.equal(app.entrypoint, 'claude-desktop');
   assert.equal(app.canReply, false);
   assert.match(app.replyBlockedReason, /Claude app/);
   assert.equal(term.inApp, false);
+  assert.equal(term.entrypoint, 'cli');
   assert.match(term.replyBlockedReason, /tmux/);
+});
+
+test('only the matching Claude terminal gets its launcher, with no change to reply permission', async () => {
+  const controller = { agent: 'hermes', kind: 'parent' };
+  const lane = createClaudeLane(personal({ dirs: [A, E] }));
+  const cards = (await lane.collect((kind, pid, file) => {
+    assert.equal(kind, 'claude');
+    assert.equal(pid, process.pid);
+    assert.equal(file, path.join(A, 'projects', 'x', 'a1.jsonl'));
+    return controller;
+  })).cards;
+  assert.deepEqual(cards.find((c) => c.ref === 'a1').controller, controller);
+  assert.equal(cards.find((c) => c.ref === 'e1').controller, undefined);
+  assert.ok(cards.every((c) => !c.canReply));
+});
+
+test('a registered one-shot can identify a worker without becoming interactive', async () => {
+  const dir = configDir(root, 'worker', 'job', '/example', 'sdk-cli');
+  const registry = path.join(dir, 'sessions', 'job.json');
+  fs.writeFileSync(registry, JSON.stringify({ ...JSON.parse(fs.readFileSync(registry)), kind: 'print', status: 'busy' }));
+  const lane = createClaudeLane(personal({ dirs: [dir] }));
+  const controller = { agent: 'hermes', kind: 'kanban' };
+  const [card] = (await lane.collect((agent, pid) => pid === process.pid ? controller : undefined)).cards;
+  assert.deepEqual(card.controller, controller);
+  assert.equal(card.canReply, false);
+  assert.equal(card.automated, true);
+  assert.equal(card.entrypoint, 'sdk-cli');
+  assert.equal(card.status, 'working');
+  assert.match(card.replyBlockedReason, /read-only/i);
+  assert.doesNotMatch(card.source, /exited/);
+  assert.equal((await lane.collect()).cards[0].controller, undefined);
 });
 
 test('ownsConfigDir: an unset CLAUDE_CONFIG_DIR means ~/.claude', () => {

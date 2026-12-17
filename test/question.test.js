@@ -78,6 +78,20 @@ test('the Codex update menu is never answerable from the board', () => {
   assert.match(checkChoice({ question: q }, { expect: q.expect, pick: 0, confirm: true }), /can't be answered from the board/);
 });
 
+// Captured through tmux from the standalone CLI. The install command wraps across two lines.
+test('the live Codex update chooser offers no approval and rejects every choice', async () => {
+  const { approveOptions, approveYes } = await import('../lib/choices.js');
+  const prompt = detectPrompt(screen('codex-update-live'));
+  assert.ok(isUpdateScreen(prompt));
+  assert.deepEqual(approveOptions(prompt), []);
+  assert.equal(approveYes(prompt), '');
+  const q = questionFromMenu(prompt);
+  assert.equal(q.options.length, 3);
+  for (const pick of q.options.keys()) {
+    assert.match(checkChoice({ question: q }, { expect: q.expect, pick, confirm: true }), /can't be answered from the board/);
+  }
+});
+
 test('stillAsking: only when the agent spoke last and its reply end is unchanged', () => {
   const end = 'Which exporter?\n1. Patch the CSV writer\n2. Switch to the shared exporter';
   assert.equal(stillAsking([{ role: 'you', text: 'go' }, { role: 'agent', text: `Some work.\n\n${end}` }], end), true);

@@ -72,6 +72,7 @@ test('cards are the threads an agent bot takes part in: bot DMs, and the channel
   assert.equal(thread.lastReply, 'Draft is ready. Should I post it to #announcements?');
   assert.equal(thread.status, 'waiting');
   assert.equal(thread.source, 'Example Agent · #agents');
+  assert.equal(thread.slackAgent, 'Example Agent');
   assert.equal(byRef['D1:dm'].lastPrompt, 'Summarize the report (example.com)');
   assert.match(byRef['D1:dm'].lastReply, /Want the long version/);
   assert.ok(w.calls.every((c) => c.auth === 'Bearer xoxp-test-token'));

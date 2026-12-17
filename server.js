@@ -18,7 +18,7 @@ import { CONTINUE_MESSAGE } from './lib/schedule.js';
 import { askAgent, HARNESS_NAMES } from './lib/ask.js';
 import { handOff } from './lib/handoff.js';
 import { cannotDelegate } from './lib/delegate.js';
-import { buildIcons, iconFile } from './lib/icons.js';
+import { buildIcons } from './lib/icons.js';
 import * as preview from './lib/preview.js';
 import { STATIC_COMMANDS } from './lib/commands.js';
 import { triageText, triageHtml } from './lib/triage.js';
@@ -42,16 +42,19 @@ import { bots as slackBots } from './lib/lanes/slack.js';
 import { hasToken as hasSlackToken, checkToken as checkSlackToken, saveToken as saveSlackToken, removeToken as removeSlackToken } from './lib/slack_token.js';
 import { isHomeInterface } from './lib/platform.js';
 import { restartBoard } from './lib/service.js';
-import { detect, mergeChanges, detectEnv, warmShellPath } from './lib/detect.js';
+import { acpPresets, detect, mergeChanges, detectEnv, warmShellPath, museInstallation } from './lib/detect.js';
 import { testAgent } from './lib/agent_test.js';
-import { welcomeChecks } from './lib/welcome.js';
+import { welcomeChecks, LINKS } from './lib/welcome.js';
 import { keychainService } from './lib/usage.js';
 import { serviceLabel } from './lib/service.js';
+import { createPromotions, promotionStamp, publicFailure, readPromotionConfig, validPromotionRequest } from './lib/private-promotion.js';
+import { createRunner } from './lib/promotion-runner.js';
 import { versions } from './lib/versions.js';
 import { hashPin, verifyPin, validPin, isHashed, actionToken, checkAction, failureKeys, changePin, saveFailures, loadFailures, cookieName, makeSessionCookie, readSessionCookie, SESSION_MAX_AGE, tokenMatches } from './lib/auth.js';
 import { createDeviceStore, describeBrowser } from './lib/devices.js';
 import { createSessionStore, IDLE_CHOICES } from './lib/sessions.js';
-import { createNotifier, messageFor } from './lib/notify.js';
+import { createNotifier, isWaiting, messageFor } from './lib/notify.js';
+import { createWakeStore } from './lib/wake.js';
 import { verifyRegistration, verifyAssertion, newChallenge, fromB64u } from './lib/webauthn.js';
 
 // ---------- secrets kept on this computer only ----------
@@ -77,6 +80,7 @@ const DEVICES = createDeviceStore(path.join(config.dataDir, 'devices.json'));
 const makeCookie = (deviceId = '') => makeSessionCookie(SECRET, { deviceId });
 // "You are needed" alerts (lib/notify.js): told after every read of the agents, never in the demo.
 const NOTIFY = createNotifier(path.join(config.dataDir, 'notify.json'));
+const WAKE = createWakeStore(path.join(config.dataDir, 'wake-token'), config.features.wakeToken);
 if (!config.demo) onBoard((snap) => { NOTIFY.observe(snap.cards).catch((e) => console.error('[notify]', e.message)); });
 // Strict sessions and passkeys (lib/sessions.js): sessions held only in memory, passkey public keys on disk.
 const SESSIONS = createSessionStore(path.join(config.dataDir, 'passkeys.json'));
@@ -349,12 +353,44 @@ function isLocalRequest(req) {
   return fromThisComputer({ peer: req.socket.remoteAddress || '', forwarded: req.headers['x-forwarded-for'] || '', host: req.headers.host || '' });
 }
 
+// Private releases are a board action, independent of anything an agent says or asks permission to run.
+const targetOptions = { root: ROOT, port: config.port, demo: config.demo };
+const privateTarget = readPromotionConfig(targetOptions);
+const targetCurrent = () => !!privateTarget && JSON.stringify(readPromotionConfig(targetOptions)) === JSON.stringify(privateTarget);
+const promotions = privateTarget && createPromotions({
+  config: privateTarget,
+  find: async (id) => { await refresh(); return findCard(id); },
+  ...createRunner(privateTarget, { service: () => targetCurrent() && serviceLabel(), restart: restartBoard }),
+});
+
+function canPromote(req) {
+  if (!targetCurrent()) return false;
+  if (isLocalRequest(req)) return true;
+  const phone = privateTarget.phone;
+  return !!phone && req.headers.host === new URL(phone).host && (req.method === 'GET' || req.headers.origin === phone);
+}
+
+function boardView(req, cards) {
+  if (!canPromote(req)) return { cards: cards.map(publicCard) };
+  return {
+    privateRelease: promotions.status() || undefined,
+    cards: cards.map((card) => {
+      const stamp = promotionStamp(card, privateTarget);
+      return stamp ? { ...publicCard(card), promotion: stamp } : publicCard(card);
+    }),
+  };
+}
+
 /**
  * The part of the setup Settings shows: each agent's on/off, default model and program paths (as stored, `~/…`),
- * suggestions and usage rings. Never a secret: the setup holds none.
+ * suggestions, usage rings and optional features. Never a secret: the setup holds none.
  */
 function setupView(s, local = false) {
   const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k] ?? '']));
+  // Settings can explain an off lane without running its program. Only the computer gets proposed paths.
+  const env = config.demo ? null : detectEnv();
+  const muse = env ? museInstallation(s.agents.muse.command, env) : {};
+  if (!local) delete muse.suggestedCommand;
   // Muse Code is on only once it was switched on (Detect does that when it finds it); the others are on unless off.
   const fixed = (key, label, paths) => ({ key, kind: key, label, enabled: key === 'muse' ? s.agents.muse.enabled === true : s.agents[key].enabled !== false,
     ...(key === 'codex' ? { model: s.agents.codex.model || '' } : {}), paths: pick(s.agents[key], paths) });
@@ -368,10 +404,11 @@ function setupView(s, local = false) {
       ...s.agents.acp.map((a) => ({ key: a.id, kind: 'acp', label: a.label || a.id, enabled: a.enabled !== false, source: a.source || '', // The arguments can hold keys: only the computer itself is told them.
         paths: { command: a.command || '', args: local ? (a.args || []).join(' ') : '' } })),
       fixed('codex', 'Codex', ['command', 'sessionsDir']),
-      fixed('muse', 'Muse Code', ['command']),
+      { ...fixed('muse', 'Muse Code', ['command']), ...muse, installUrl: LINKS.muse },
       // Slack's token is never part of the setup or this view; only on/off, the channel names and whether one is stored.
       { key: 'slack', kind: 'slack', label: 'Slack', enabled: s.agents.slack.enabled === true, hasToken: hasSlackToken(), paths: { channels: (s.agents.slack.channels || []).join(', '), bots: s.agents.slack.bots || [] } },
     ],
+    ...(local ? { acpPresets: acpPresets(env) } : {}),
     accents: ACCENTS,
     // Settings → Phone access: the choices, where the board can be reached right now, and addresses that could be added.
     access: { homeWifi: s.access.homeWifi === true, extraAddresses: s.access.extraAddresses || [], lanForced: config.lanForced, port: config.port, ...reachable() },
@@ -380,6 +417,7 @@ function setupView(s, local = false) {
       found: subfolders(expandHome(s.projects.root)), boards: s.agents.hermes.enabled !== false ? subfolders(expandHome(s.agents.hermes.kanbanRoot)) : [] },
     suggest: { agent: s.suggest.agent || '', model: s.suggest.model || 'sonnet' },
     usage: { rings: s.usage.rings !== false },
+    features: s.features.wakeToken ? { ...s.features, wakeToken: WAKE.active } : s.features,
   };
 }
 
@@ -441,6 +479,18 @@ function connectedLanes() {
 // ---------- routes ----------
 async function handle(req, res) {
   if (!allowedHost(req.headers.host)) return send(res, 421, 'unknown host');
+  // Resolve the narrow credential before cookies, public routes, demo and static files. Even a valid
+  // board login cannot widen it. Match the exact request target, without queries or path normalization.
+  const wakeRead = req.url === '/api/wake' && req.method === 'GET';
+  const auth = req.headersDistinct.authorization;
+  // A misplaced wake token must never be interpreted as a board action token. Leave unrelated
+  // authorization schemes (for example, Basic from a proxy) to the existing board checks.
+  if (/(?:^|[,\s])ahw_/.test(req.headers['x-agenthub-token'] || '')) return send(res, 403, { error: 'Wake token refused.' });
+  if (wakeRead || auth?.some((value) => /^(?:Bearer\b|ahw_)/i.test(value))) {
+    if (!auth) return send(res, 401, { error: 'Wake token required.' });
+    if (!wakeRead || !WAKE.accepts(auth)) return send(res, 403, { error: 'Wake token refused.' });
+    return send(res, 200, { count: getSnapshot().cards.filter(isWaiting).length });
+  }
   const url = new URL(req.url, 'http://board');
   const p = url.pathname;
   // Every device logs in with the PIN, this computer included: being on this computer proves nothing (any program here can call
@@ -669,6 +719,20 @@ async function handle(req, res) {
       return send(res, 400, { error: 'Unknown action.' });
     }
 
+    if (p === '/api/private-promotion' && req.method === 'POST') {
+      if (!canPromote(req)) return send(res, 403, { error: 'Private promotion is not configured for this board address.' });
+      const body = await readJson(req, 4096);
+      if (!validPromotionRequest(body)) return send(res, 400, { error: 'Invalid release request or missing confirmation.' });
+      try {
+        if (body.op === 'status') return send(res, 200, { release: promotions.status() });
+        if (body.op === 'preview') return send(res, 200, await promotions.preview(cookie, body.id, body.stamp));
+        const release = await promotions.start(cookie, body.id, body.ticket, body.confirm);
+        await audit({ kind: 'private-promotion', message: `[confirmed ${release.commit}]`, ok: true, peer: req.socket.remoteAddress });
+        return send(res, 202, { release });
+      } catch (e) {
+        return send(res, 409, { error: publicFailure(e) });
+      }
+    }
     if (p === '/api/board' && req.method === 'GET') {
       // Only the cards inside the chosen window go to the page (Blocked and Running always do), so a phone polling
       // every few seconds never downloads months of chats. `fresh=1` (a page that just opened, e.g. pulled to
@@ -682,7 +746,7 @@ async function handle(req, res) {
         return;
       }
       const cards = cardsForAge(snap.cards, age);
-      const { body, headers } = encodeBody(JSON.stringify({ ...snap, cards: cards.map(publicCard), age, totalCards: snap.cards.length,
+      const { body, headers } = encodeBody(JSON.stringify({ ...snap, ...boardView(req, cards), age, totalCards: snap.cards.length,
         refreshMs: config.refreshMs, version: pageVersion(), welcome: !welcomeDone }),
         req.headers['accept-encoding']);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
@@ -764,8 +828,17 @@ async function handle(req, res) {
       const { changes, confirm } = await readJson(req);
       if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
       const local = isLocalRequest(req);
-      const { setup: next, error } = applyChanges(loadSetup(SETUP_FILE), changes, { local });
-      if (error) return send(res, 400, { error });
+      const { setup: next, error, forbidden } = applyChanges(loadSetup(SETUP_FILE), changes, { local });
+      if (error) return send(res, forbidden ? 403 : 400, { error });
+      // This change takes effect immediately. The plaintext is returned once, only to the confirming page.
+      if (changes?.features?.wakeToken !== undefined) {
+        const enabled = next.features.wakeToken;
+        const action = enabled ? (WAKE.active ? 'replaced' : 'created') : 'revoked';
+        const wakeToken = enabled ? WAKE.replace() : WAKE.revoke();
+        writeSetup(SETUP_FILE, next);
+        await audit({ kind: 'wake', message: `[wake token ${action}]`, ok: true });
+        return send(res, 200, { ok: true, wakeToken });
+      }
       writeSetup(SETUP_FILE, next);
       await audit({ kind: 'setup', message: `[setup changed${local ? ' on this computer' : ''}] ${JSON.stringify(changes, (k, v) => (k === 'args' ? '[hidden]' : v))}`, ok: true });
       if (changes?.welcome) welcomeDone = next.welcome.done !== false; // at once, restart or not
@@ -893,7 +966,7 @@ async function handle(req, res) {
     }
     if (p === '/api/refresh' && req.method === 'POST') {
       const snap = await refresh();
-      return send(res, 200, { ...snap, cards: snap.cards.map(publicCard) });
+      return send(res, 200, { ...snap, ...boardView(req, snap.cards) });
     }
     if (p === '/api/messages' && req.method === 'GET') {
       const card = findCard(url.searchParams.get('id') || '');
@@ -902,7 +975,7 @@ async function handle(req, res) {
         const lane = LANES[card.harness].mod;
         const messages = await lane.messages(card);
         const screen = typeof lane.screen === 'function' ? await lane.screen(card).catch(() => '') : '';
-        return send(res, 200, { card: publicCard(card), messages, screen });
+        return send(res, 200, { card: boardView(req, [card]).cards[0], messages, screen });
       } catch (e) {
         return send(res, 502, { error: `Could not load messages: ${e.message}` });
       }
@@ -1072,10 +1145,10 @@ async function handle(req, res) {
     // Suggested reply for a card that needs you: written by the one-shot side chat when you ask for it.
     // A POST, so it needs the page token like every action (it spends a little model usage).
     if (p === '/api/suggest' && req.method === 'POST') {
-      const { id, draft, purpose: wanted, to, agent: agentName, folder } = await readJson(req);
+      const { id, draft, purpose: wanted, to, agent: agentName, harness, folder } = await readJson(req);
       const purpose = PURPOSES.has(wanted) ? wanted : 'reply';
       // New chat has no chat yet: only what you typed (and the names of where it goes) is used.
-      const card = purpose === 'newchat' ? { title: '', harness: '' } : findCard(id || '');
+      const card = purpose === 'newchat' ? { title: '', harness: typeof harness === 'string' ? harness : '' } : findCard(id || '');
       if (!card) return send(res, 404, { error: 'Session not on the board any more. Refresh.' });
       // Replies need a chat you can reply to; tasks and questions only read the chat.
       if (['reply', 'answer', 'changes'].includes(purpose) && !card.canReply) return send(res, 409, { error: 'No suggestion for this card.' });
@@ -1084,19 +1157,25 @@ async function handle(req, res) {
       if (purpose === 'newchat' && !cleanDraft(typed)) return send(res, 400, { error: 'Type a rough first message first; the suggestion tidies and completes it.' });
       const named = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f"]/g, ' ').trim().slice(0, 40) : '');
       const extra = { to: named(to && HARNESS_NAMES[to] ? HARNESS_NAMES[to] : to) };
-      const key = suggestKey(card, `${typed}${purpose === 'newchat' ? `|${named(agentName)}|${named(folder)}` : `|${extra.to}`}`, purpose);
+      // A settings save can precede a restart. Check the saved choice and the running lane before using even a cached reply.
+      const s = loadSetup(SETUP_FILE);
+      let agent;
+      try { agent = suggestAgent({ harness: card.harness, kind: LANES[card.harness]?.kind }, s); }
+      catch (e) { return send(res, 409, { error: e.message }); }
+      if (LANES[agent]?.kind !== 'claude' || !connectedLanes().includes(agent)) {
+        return send(res, 409, { error: `${HARNESS_NAMES[agent] || agent} is not connected right now. Check Settings → Agents.` });
+      }
+      const model = s.suggest.model || 'sonnet';
+      const key = suggestKey(card, `${typed}${purpose === 'newchat' ? `|${named(agentName)}|${named(folder)}` : `|${extra.to}`}`, purpose, agent, model);
       if (suggestions.has(key)) return send(res, 200, { suggestion: suggestions.get(key) });
-      const agent = suggestAgent(card);
-      if (!agent) return send(res, 409, { error: 'Suggested replies need a Claude Code account (Settings → Agents).' });
-      if (!connectedLanes().includes(agent)) return send(res, 409, { error: `${HARNESS_NAMES[agent] || 'That agent'} is not connected right now.` });
       try {
         const context = purpose === 'newchat' ? suggestNewChatPrompt(typed, { agentName: named(agentName), folderLabel: named(folder) }) : suggestPrompt(card, typed, purpose, extra);
-        const suggestion = cleanSuggestion(await LANES[agent].mod.sideAsk({ context, model: config.suggest.model }), maxFor(purpose, typed));
+        const suggestion = cleanSuggestion(await LANES[agent].mod.sideAsk({ context, model }), maxFor(purpose, typed));
         if (suggestions.size > 200) suggestions.delete(suggestions.keys().next().value);
         if (suggestion) suggestions.set(key, suggestion);
         return send(res, 200, { suggestion });
       } catch (e) {
-        return send(res, 502, { error: `No suggestion: ${e.message}` });
+        return send(res, 502, { error: `${HARNESS_NAMES[agent]} could not draft a suggestion. ${e.message}` });
       }
     }
     // Defer: tell the agent to hold off (leaving a menu with Esc first), then keep the card closed until your own
@@ -1145,10 +1224,10 @@ async function handle(req, res) {
       if (confirm !== true) return send(res, 400, { error: 'Not confirmed.' });
       // Claude Code / Codex: re-check only (read the agent again); never stops or relaunches a session.
       if (action === 'check' && Object.hasOwn(LANES, lane)) {
-        await refresh().catch(() => {});
+        try { await refresh(); } catch { return send(res, 503, { error: 'AgentHub could not refresh the agent status.' }); }
         const info = getSnapshot().lanes[lane];
         await audit({ kind: 'recheck', harness: lane, message: info?.reason || '', ok: !!info?.connected });
-        return send(res, 200, { ok: true, output: `${info?.connected ? 'Connected' : 'Not connected'}. ${info?.reason || ''}` });
+        return send(res, 200, { ok: true, output: info?.why || info?.reason || 'No current status for this agent.' });
       }
       if (action !== 'restart' || !RESTARTABLE.has(lane)) return send(res, 400, { error: 'That agent has no gateway the board can restart.' });
       try {
@@ -1311,7 +1390,7 @@ async function handle(req, res) {
   if (p === '/robots.txt') return send(res, 200, 'User-agent: *\nDisallow: /\n');
   const icon = /^\/icons\/(\w+)\.png$/.exec(p);
   if (icon) {
-    const file = await iconFile(icon[1]);
+    const file = (await iconsReady).get(icon[1]);
     return file ? sendFile(res, file, 'image/png') : send(res, 404, 'no icon');
   }
   return serveStatic(req, res, p);
@@ -1358,6 +1437,9 @@ function reconcileListeners() {
   }
 }
 
+// Let the board start immediately. Only icon requests wait for the first conversion.
+const iconsReady = buildIcons({ icons: config.icons, dir: path.join(config.dataDir, 'icons') })
+  .catch((e) => { console.error('[icons]', e.message); return new Map(); });
 reconcileListeners();
 setInterval(reconcileListeners, 30000);
 await readTailscale();
@@ -1375,7 +1457,6 @@ console.log(PIN_HASH ? '  Log in with your PIN on every device, this computer in
   : '  No PIN set yet: run  npm run set-pin  on this computer.');
 console.log('');
 
-await buildIcons().catch((e) => console.error('[icons]', e.message));
 warmShellPath(); // so Detect and the welcome never block the board on a login shell
 // Agent versions take a login shell per agent: read them now and again before the 30-minute cache runs out, so
 // Settings never waits for them.
@@ -1384,6 +1465,7 @@ if (!config.demo) {
   setInterval(() => versions({ fresh: true }).catch(() => {}), 25 * 60000).unref();
 }
 startPolling();
+promotions?.onStartup().catch(() => console.error('[private release] Could not save the verification result.'));
 
 // Planned Continues (lib/schedule.js): every 20 s, send those whose time has come, after reading the agents fresh so
 // the board checks each chat as it is right now.

@@ -1,15 +1,16 @@
 # Setting up AgentHub
 
-AgentHub is a control board for the AI agents running on your own computer: Hermes, OpenClaw, Claude Code (one or
-more accounts) and Codex. It shows what each one is doing and what is waiting on you, and lets you answer from any
-browser, phone included. It is plain Node with no dependencies, and your data stays on your computer.
+AgentHub shows what your [connected agents](agents.md) are doing and which chats need your attention.
+You can answer from a browser on your computer or phone. The board runs on plain Node.js with no npm
+dependencies and stores its data locally.
+See [what leaves your computer](security.md#what-leaves-your-computer) before using dictation or connected services.
 
 ## Requirements
 
 - macOS or Linux.
 - Node.js 20 or newer.
 - tmux, so the board can answer Claude Code and Codex chats (`brew install tmux`, or `sudo apt install tmux`).
-- At least one agent: Claude Code, Codex, Hermes or OpenClaw.
+- At least one supported agent for the live board. The [demo](../README.md#try-the-demo) works without one.
 - Optional: Google Chrome or Chromium, for link previews (found by itself on Linux; without it, previews say so).
 - Optional: Tailscale, to open the board from your phone ([phone access](phone-access.md)).
 
@@ -25,9 +26,9 @@ Open http://localhost:4400 on the same computer. A short welcome takes it from t
 
 1. **Choose your PIN** (8 to 12 digits). Every device logs in with it once. It can only be created like this on the
    computer AgentHub runs on; elsewhere, or over SSH, use `npm run set-pin`.
-2. **Your agents.** One card each for Claude Code, Codex, Hermes and OpenClaw, saying where it stands and what to do
-   next: install it (with a link to its page), sign in or set it up (the exact command), start it, or nothing (ready).
+2. **Your agents.** The welcome screen shows the state of each built-in agent and the next step to take.
    Tick the ones you use. **Check again** after you fix something. tmux is checked too.
+   To add OpenCode, DeepSeek Harness or another ACP agent, use **Settings → Agents → Detect agents**.
 3. **Your phone** (optional): AgentHub already works on this computer; see [phone access](phone-access.md).
 4. **Start with your computer:** one button, the same as `npm run install-service`.
 
@@ -73,9 +74,14 @@ From your phone, use Tailscale on the server ([phone access](phone-access.md)). 
 
 Everything else is in **Settings** (the gear):
 
-- **Board:** the default time window and which projects start folded.
-- **Agent settings:** each agent on or off, the model New chat starts Claude Code and Codex with, which Claude
-  account and model write suggested replies, and the plan-usage rings. **Detect** finds agents again later and
+- **Board** sets the default time window and which projects start folded. Under **On this device**, choose
+  a theme and style. Tap the logo to refresh with a bounce, or turn off **Playful logo** for a spin.
+  The choice takes effect immediately on that phone or computer. Reduced motion keeps the logo still.
+- **Suggestions and usage** lets you choose the Claude account and model for drafts and switch off plan-usage rings.
+- **Optional features** lists switches that start off. Only the computer running AgentHub can change them.
+  The [wake token](notifications.md#check-the-count-from-an-alert-app) lets an alert app read the waiting count.
+  Creating, replacing or revoking it takes effect immediately.
+- **Agents** lets you turn agents on or off and pick a model for new Claude Code and Codex chats. **Detect** finds agents again later and
   proposes fixes for anything missing or broken (it never replaces a path that works).
   - **Paths…** per agent and **Edit…** per Claude account: program commands, folders, ports.
   - **Add a Claude account…** for a second (or third) Claude Code login: its command and its own config folder
@@ -83,15 +89,16 @@ Everything else is in **Settings** (the gear):
 - **Projects:** how chats group into projects. Every folder in your projects folder is a project unless you put
   several in a group or leave some out.
 - **Phone access:** where the board can be opened, and how to reach it from your phone.
-- **On this device** (under Board): **Appearance** (match this device, light or dark; the sun/moon button switches too: in
-  the header on a computer, at the top of Settings on a phone) and **Style** (classic, or the embossed tactile look), and hiding an agent on this device only (handy
-  before sharing a screenshot). These are kept per device. `?theme=light|dark` and `?style=classic|tactile` in the
-  address set them too.
+- **On this device** (under Board) lets you choose **Appearance** (match this device, light or dark) and **Style**
+  (classic or tactile). The sun/moon button is in the **All**, agent and **Settings** menus and in the computer header.
+  Use the padlock beside the sun/moon button in a menu to lock the board on this device.
+  You can also hide an agent on this device before sharing a screenshot. To set the appearance or style from
+  the address, use `?theme=light|dark` or `?style=classic|tactile`.
 - **PIN:** change it (every other device is signed out).
 
 Program paths, folders, ports, Claude accounts, default models and phone access can only be changed on the computer
-AgentHub runs on, never from a phone. Every change asks for a confirmation, is logged in `.data/actions.log`, and
-restarts the board to apply it (a few seconds; the page reconnects by itself).
+AgentHub runs on, never from a phone. Changes to these settings ask for confirmation, appear in `.data/actions.log`
+and restart the board to apply them. The page reconnects by itself after a few seconds.
 
 ## Files
 
